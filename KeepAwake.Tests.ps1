@@ -31,6 +31,13 @@ public class KeepAwakePowerStub : KSaver.KeepAwakeMainForm {
     public int Calls;
     public int FireCalls;
     public uint LastFlags;
+    public bool UseClock;
+    public System.DateTime Now;
+    public System.TimeZoneInfo Zone;
+    public int Saves;
+    protected override System.DateTime UtcNow { get { return UseClock ? Now : base.UtcNow; } }
+    protected override System.TimeZoneInfo ScheduleTimeZone { get { return Zone ?? base.ScheduleTimeZone; } }
+    protected override void SaveSettings() { Saves++; }
     protected override uint SetPowerExecutionState(uint flags) {
         Calls++;
         LastFlags = flags;
@@ -94,6 +101,7 @@ function Assert-Invalid([object[]]$Values) {
         Assert ($_.Exception.GetBaseException() -is [ArgumentException]) 'Expected ArgumentException'
     }
 }
+Assert ($null -ne $type.GetMethod('GetNextScheduleBoundaryUtc', $flags)) 'Scheduler must calculate the next boundary instead of polling'
 $events = @(Invoke-Main 'CreateKeyboardInputs' @([byte]0x87, [byte]0))
 Assert ($events.Count -eq 2) 'SendInput must receive one press/release pair'
 Assert ($events[0].Type -eq 1 -and $events[1].Type -eq 1) 'Both events must be keyboard input, not mouse input'
@@ -141,6 +149,95 @@ $schedule.UseScheduleOne = 1
 $schedule.ScheduleOneTo = $from
 Assert-Invalid @([uint16]3, [uint16]1, [uint16]1, [uint16]2, [uint16]1, $schedule)
 $schedule.UseScheduleOne = 0
+Set-Field 'AppSchedule' $schedule
+function Utc([string]$Text) {
+    [datetime]::SpecifyKind([datetime]::Parse($Text, [Globalization.CultureInfo]::InvariantCulture), [DateTimeKind]::Utc)
+}
+function Assert-Boundary([string]$Now, [string]$Expected, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Utc) {
+    $actual = Invoke-Main 'GetNextScheduleBoundaryUtc' @((Utc $Now), $Zone)
+    if ($Expected) {
+        Assert ($actual -eq (Utc $Expected)) "Next boundary at $Now must be $Expected, got $actual"
+    } else {
+        Assert ($null -eq $actual) "No boundary expected at $Now, got $actual"
+    }
+}
+$boundarySchedule = [Activator]::CreateInstance($assembly.GetType('KSaver.stSchedule'))
+$boundarySchedule.ActiveMonday = 1
+$boundarySchedule.UseScheduleOne = 1
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T08:00:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T09:00:00'
+Set-Field 'AppEnabled' ([uint16]1)
+Set-Field 'AppUseSchedule' ([uint16]1)
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T07:00:00' '2026-12-07T08:00:00'
+Assert-Boundary '2026-12-07T08:00:00' '2026-12-07T09:00:00'
+Assert-Boundary '2026-12-07T09:00:00' '2026-12-14T08:00:00'
+$boundarySchedule.UseScheduleTwo = 1
+$boundarySchedule.ScheduleTwoFrom = [datetime]'2000-01-01T08:30:00'
+$boundarySchedule.ScheduleTwoTo = [datetime]'2000-01-01T10:00:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T08:15:00' '2026-12-07T10:00:00'
+$boundarySchedule.ScheduleTwoFrom = [datetime]'2000-01-01T09:00:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T08:15:00' '2026-12-07T10:00:00'
+$boundarySchedule.UseScheduleTwo = 0
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T22:00:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T06:00:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T23:00:00' '2026-12-08T06:00:00'
+Assert-Boundary '2026-12-08T01:00:00' '2026-12-08T06:00:00'
+Assert-Boundary '2026-12-08T06:00:00' '2026-12-14T22:00:00'
+$boundarySchedule.ScheduleOneTo = $boundarySchedule.ScheduleOneFrom
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T23:00:00' ''
+$boundarySchedule.ActiveMonday = 0
+$boundarySchedule.ActiveSunday = 1
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T02:30:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T03:30:00'
+Set-Field 'AppSchedule' $boundarySchedule
+$dstStart = [TimeZoneInfo+TransitionTime]::CreateFloatingDateRule([datetime]::new(1, 1, 1, 2, 0, 0), 3, 2, [DayOfWeek]::Sunday)
+$dstEnd = [TimeZoneInfo+TransitionTime]::CreateFloatingDateRule([datetime]::new(1, 1, 1, 2, 0, 0), 11, 1, [DayOfWeek]::Sunday)
+$rule = [TimeZoneInfo+AdjustmentRule]::CreateAdjustmentRule([datetime]'2026-01-01', [datetime]'2026-12-31', [TimeSpan]::FromHours(1), $dstStart, $dstEnd)
+$dstZone = [TimeZoneInfo]::CreateCustomTimeZone('KeepAwake.Tests.Dst', [TimeSpan]::FromHours(-5), 'Test', 'Test standard', 'Test daylight', @($rule))
+Assert-Boundary '2026-03-08T06:30:00' '2026-03-08T07:00:00' $dstZone
+Assert-Boundary '2026-03-08T07:00:00' '2026-03-08T07:30:00' $dstZone
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T02:15:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T02:45:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-03-02T12:00:00' '2026-03-15T06:15:00' $dstZone
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T01:30:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T02:30:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-11-01T05:45:00' '2026-11-01T06:00:00' $dstZone
+Assert-Boundary '2026-11-01T06:00:00' '2026-11-01T06:30:00' $dstZone
+Assert-Boundary '2026-11-01T06:30:00' '2026-11-01T07:30:00' $dstZone
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T01:15:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T01:45:00'
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-11-01T05:00:00' '2026-11-01T05:15:00' $dstZone
+Assert-Boundary '2026-11-01T05:45:00' '2026-11-01T06:15:00' $dstZone
+$boundarySchedule.ActiveSunday = 0
+Set-Field 'AppSchedule' $boundarySchedule
+Assert-Boundary '2026-12-07T07:00:00' ''
+$boundarySchedule.ActiveMonday = 1
+$boundarySchedule.ScheduleOneFrom = [datetime]'2000-01-01T08:00:00'
+$boundarySchedule.ScheduleOneTo = [datetime]'2000-01-01T09:00:00'
+Set-Field 'AppSchedule' $boundarySchedule
+$now = Utc '2026-12-07T07:00:00'
+Set-Field 'pauseDeadlineUtc' (Utc '2026-12-07T07:15:00')
+Assert ((Invoke-Main 'GetNextActivityEventUtc' @($now, [TimeZoneInfo]::Utc)) -eq (Utc '2026-12-07T07:15:00')) 'Pause deadline must preempt later schedule boundary'
+Set-Field 'pauseDeadlineUtc' (Utc '2026-12-07T10:00:00')
+Assert ((Invoke-Main 'GetNextActivityEventUtc' @($now, [TimeZoneInfo]::Utc)) -eq (Utc '2026-12-07T08:00:00')) 'Schedule boundary must preempt later pause'
+Set-Field 'AppUseSchedule' ([uint16]0)
+Assert-Boundary '2026-12-07T07:00:00' ''
+Assert ((Invoke-Main 'GetNextActivityEventUtc' @($now, [TimeZoneInfo]::Utc)) -eq (Utc '2026-12-07T10:00:00')) 'Pause without scheduling must still arm one deadline'
+Set-Field 'AppEnabled' ([uint16]0)
+Assert ($null -eq (Invoke-Main 'GetNextActivityEventUtc' @($now, [TimeZoneInfo]::Utc))) 'Stopped app must have no activity timer deadline'
+Assert ((Invoke-Main 'TimerDelayMilliseconds' @($now, $now.AddTicks(1))) -eq 1) 'Sub-millisecond delay must round up safely'
+Assert ((Invoke-Main 'TimerDelayMilliseconds' @($now, $now.AddTicks(2500001))) -eq 251) 'Fractional millisecond delay must not fire early'
+Assert ((Invoke-Main 'TimerDelayMilliseconds' @($now, $now.AddDays(100))) -eq [int]::MaxValue) 'Long delay must clamp to timer limit'
+Assert ((Invoke-Main 'TimerDelayMilliseconds' @($now, $now.AddSeconds(-1))) -eq 1) 'Past deadlines must not produce invalid intervals'
+Set-Field 'pauseDeadlineUtc' $null
 Set-Field 'AppSchedule' $schedule
 $registryPath = 'Software\KeepAwake.Tests.' + [guid]::NewGuid().ToString('N')
 $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($registryPath)
@@ -200,6 +297,7 @@ Assert ((Get-Field 'inputMethod') -eq $sendInputMethod) 'Invalid input method mu
 $notifier = New-Object System.Windows.Forms.NotifyIcon
 $fireTimer = New-Object System.Windows.Forms.Timer
 $pauseTimer = New-Object System.Windows.Forms.Timer
+$scheduleTimer = New-Object System.Windows.Forms.Timer
 $flashTimer = New-Object System.Windows.Forms.Timer
 $start = New-Object System.Windows.Forms.ToolStripMenuItem
 $stop = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -210,6 +308,7 @@ try {
     Set-Field 'KTrayNotifier' $notifier
     Set-Field 'KeyStrokeTimer' $fireTimer
     Set-Field 'PauseAfterTimer' $pauseTimer
+    Set-Field 'IconRefreshTimer' $scheduleTimer
     Set-Field 'flashTimer' $flashTimer
     Set-Field 'ntStart' $start
     Set-Field 'ntStop' $stop
@@ -227,12 +326,19 @@ try {
     Invoke-Main 'Initialize'
     Assert ((Get-Field 'pauseDeadlineUtc') -eq $deadline) 'Repeated initialization must preserve deadline'
     Assert ($fireTimer.Interval -eq 180000) 'Fire interval must use checked minute conversion'
-    Assert ($pauseTimer.Interval -eq 1000) 'Pause deadline must be checked every second'
+    Assert (-not $pauseTimer.Enabled) 'Retry timer must remain idle when no power request failed'
+    Assert (-not $fireTimer.Enabled) 'Heartbeat timer must stop outside active schedules'
+    Assert ($scheduleTimer.Enabled -and $scheduleTimer.Interval -gt 7190000) 'Pause must arm a single deadline timer rather than poll'
     $powerMain = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([KeepAwakePowerStub])
     [GC]::SuppressFinalize($powerMain)
     $powerMain.Result = 1
+    $powerMain.UseClock = $true
+    $powerMain.Now = [datetime]::new(2026, 12, 7, 7, 0, 0, [DateTimeKind]::Utc)
+    $powerMain.Zone = [TimeZoneInfo]::Utc
     foreach ($entry in @{
         KTrayNotifier = $notifier; flashTimer = $flashTimer; colorIcon = $original; grayIcon = $gray;
+        KeyStrokeTimer = $fireTimer; IconRefreshTimer = $scheduleTimer; PauseAfterTimer = $pauseTimer;
+        ntStart = $start; ntStop = $stop; AppFireRate = [uint16]3;
         AppEnabled = [uint16]1; AppUseSchedule = [uint16]0
     }.GetEnumerator()) {
         $type.GetField($entry.Key, $flags).SetValue($powerMain, $entry.Value)
@@ -265,9 +371,15 @@ try {
     $type.GetField('AppEnabled', $flags).SetValue($powerMain, [uint16]1)
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 7 -and $powerMain.FireCalls -eq 3) 'Power acquisition failure must not suppress F24 activation'
+    Assert ($pauseTimer.Enabled -and $pauseTimer.Interval -eq 5000) 'Failed request must arm a five-second retry, not one-second polling'
     $refresh.Invoke($powerMain, @())
-    Assert ($powerMain.Calls -eq 8 -and $powerMain.FireCalls -eq 3) 'Failed power acquisition must retry without duplicate keystrokes'
+    Assert ($powerMain.Calls -eq 7) 'Refresh before retry deadline must not call the power API again'
+    $powerMain.Now = $powerMain.Now.AddSeconds(5)
+    $refresh.Invoke($powerMain, @())
+    Assert ($powerMain.Calls -eq 8 -and $powerMain.FireCalls -eq 3) 'Due power retry must not duplicate keystrokes'
+    Assert ($pauseTimer.Interval -eq 10000) 'Repeated failure must back off to ten seconds'
     $powerMain.Result = 1
+    $powerMain.Now = $powerMain.Now.AddSeconds(10)
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 9 -and $type.GetField('powerRequestActive', $flags).GetValue($powerMain)) 'Successful retry must record acquired power request'
     $powerMain.Result = 0
@@ -275,10 +387,83 @@ try {
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 10 -and $type.GetField('powerRequestActive', $flags).GetValue($powerMain)) 'Failed release must keep state for retry'
     $powerMain.Result = 1
+    $powerMain.Now = $powerMain.Now.AddSeconds(5)
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 11 -and -not $type.GetField('powerRequestActive', $flags).GetValue($powerMain)) 'Unchecked feature must retry and finish release'
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 11) 'Unchecked inactive power request must not call Windows again'
+    Assert (-not $scheduleTimer.Enabled -and -not $pauseTimer.Enabled) 'Continuous activity without pause or failures must need no scheduler/retry callbacks'
+    $scheduleTick = $type.GetMethod('IconRefreshTimer_Tick', $flags)
+    $heartbeatTick = $type.GetMethod('KeyStrokeTimer_Tick', $flags)
+    $systemChange = $type.GetMethod('RecalculateAfterSystemChange', $flags)
+    $type.GetField('AppSchedule', $flags).SetValue($powerMain, $boundarySchedule)
+    $type.GetField('AppUseSchedule', $flags).SetValue($powerMain, [uint16]1)
+    $powerMain.Now = Utc '2026-12-07T07:00:00'
+    $beforeScheduleFires = $powerMain.FireCalls
+    $refresh.Invoke($powerMain, @())
+    Assert (-not $fireTimer.Enabled -and $scheduleTimer.Interval -eq 3600000) 'Outside window must wait an hour for boundary instead of polling'
+    $powerMain.Now = Utc '2026-12-07T07:30:00'
+    $scheduleTick.Invoke($powerMain, @($null, [EventArgs]::Empty))
+    Assert ($scheduleTimer.Enabled -and $scheduleTimer.Interval -eq 1800000 -and $powerMain.FireCalls -eq $beforeScheduleFires) 'Early boundary callback must rearm remaining delay without input'
+    $powerMain.Now = Utc '2026-12-07T08:00:00'
+    $scheduleTick.Invoke($powerMain, @($null, [EventArgs]::Empty))
+    Assert ($fireTimer.Enabled -and $powerMain.FireCalls -eq $beforeScheduleFires + 1) 'Schedule entry must start heartbeat and fire exactly once'
+    Assert ($scheduleTimer.Interval -eq 3600000) 'Entry must arm the end boundary, not a one-second refresh'
+    $powerMain.Now = Utc '2026-12-07T08:03:00'
+    $heartbeatTick.Invoke($powerMain, @($null, [EventArgs]::Empty))
+    Assert ($powerMain.FireCalls -eq $beforeScheduleFires + 2) 'Normal heartbeat tick must fire once while active'
+    $boundarySchedule.UseScheduleTwo = 1
+    $boundarySchedule.ScheduleTwoFrom = [datetime]'2000-01-01T08:30:00'
+    $boundarySchedule.ScheduleTwoTo = [datetime]'2000-01-01T10:00:00'
+    $type.GetField('AppSchedule', $flags).SetValue($powerMain, $boundarySchedule)
+    $powerMain.Now = Utc '2026-12-07T08:15:00'
+    $refresh.Invoke($powerMain, @())
+    Assert ($scheduleTimer.Interval -eq 6300000 -and $powerMain.FireCalls -eq $beforeScheduleFires + 2) 'Overlapping windows must skip internal boundaries without duplicate activation'
+    $powerMain.Now = Utc '2026-12-07T10:05:00'
+    $scheduleTick.Invoke($powerMain, @($null, [EventArgs]::Empty))
+    Assert (-not $fireTimer.Enabled -and $powerMain.FireCalls -eq $beforeScheduleFires + 2) 'Delayed callback must evaluate current state, not replay stale boundaries'
+    $powerMain.Now = Utc '2026-12-07T08:45:00'
+    $systemChange.Invoke($powerMain, @($false))
+    Assert ($fireTimer.Enabled -and $powerMain.FireCalls -eq $beforeScheduleFires + 3) 'Backward clock change must recalculate and reactivate current window'
+    $powerMain.Now = Utc '2026-12-07T11:00:00'
+    $systemChange.Invoke($powerMain, @($false))
+    Assert (-not $fireTimer.Enabled) 'Forward clock change must leave expired windows immediately'
+    $powerMain.Zone = [TimeZoneInfo]::CreateCustomTimeZone('KeepAwake.Tests.Plus2', [TimeSpan]::FromHours(2), 'Plus 2', 'Plus 2')
+    $powerMain.Now = Utc '2026-12-07T06:30:00'
+    $systemChange.Invoke($powerMain, @($false))
+    Assert $fireTimer.Enabled 'Time-zone change must use new local schedule time'
+    $powerMain.Zone = [TimeZoneInfo]::Utc
+    $systemChange.Invoke($powerMain, @($false))
+    Assert (-not $fireTimer.Enabled) 'Changing time zone back must deactivate an out-of-window state'
+    $type.GetField('AppUseSchedule', $flags).SetValue($powerMain, [uint16]0)
+    $type.GetField('usePowerManagement', $flags).SetValue($powerMain, $true)
+    $refresh.Invoke($powerMain, @())
+    $beforeResumeCalls = $powerMain.Calls
+    $beforeResumeFires = $powerMain.FireCalls
+    $systemChange.Invoke($powerMain, @($true))
+    Assert ($powerMain.Calls -eq $beforeResumeCalls + 1 -and $powerMain.FireCalls -eq $beforeResumeFires) 'Resume must reassert active power request without duplicating F24 activation'
+    $powerMain.Now = Utc '2026-12-07T07:00:00'
+    $type.GetField('AppPauseAfterOn', $flags).SetValue($powerMain, [uint16]1)
+    $type.GetField('AppPauseAfter', $flags).SetValue($powerMain, [uint16]2)
+    $type.GetMethod('Initialize', $flags).Invoke($powerMain, @())
+    Assert ($scheduleTimer.Interval -eq 7200000) 'Automatic pause must use a single two-hour deadline'
+    $powerMain.Now = Utc '2026-12-07T09:00:00'
+    $systemChange.Invoke($powerMain, @($false))
+    Assert (-not $powerMain.IsEnabled -and -not $fireTimer.Enabled -and -not $scheduleTimer.Enabled -and -not $pauseTimer.Enabled) 'Expired pause after clock/resume recalculation must stop all idle timers'
+    Assert ($powerMain.Saves -eq 1 -and -not $type.GetField('powerRequestActive', $flags).GetValue($powerMain)) 'Automatic pause must save disabled state and release power request'
+    $type.GetField('AppEnabled', $flags).SetValue($powerMain, [uint16]1)
+    $type.GetField('AppPauseAfterOn', $flags).SetValue($powerMain, [uint16]0)
+    $powerMain.Result = 0
+    $refresh.Invoke($powerMain, @())
+    $retryTick = $type.GetMethod('PauseAfterTimer_Tick', $flags)
+    foreach ($delay in @(5, 10, 20, 40, 60, 60)) {
+        Assert ($pauseTimer.Enabled -and $pauseTimer.Interval -eq $delay * 1000) 'Retry backoff must cap at sixty seconds'
+        $powerMain.Now = $type.GetField('powerRetryUtc', $flags).GetValue($powerMain)
+        $retryTick.Invoke($powerMain, @($null, [EventArgs]::Empty))
+    }
+    $type.GetField('usePowerManagement', $flags).SetValue($powerMain, $false)
+    $refresh.Invoke($powerMain, @())
+    Assert (-not $pauseTimer.Enabled -and -not $scheduleTimer.Enabled) 'Cancelling a failed acquisition must cancel pending retry and leave no polling timer'
     Invoke-Main 'FlashTrayIcon'
     Assert $flashTimer.Enabled 'Flash timer must start'
     Assert ($notifier.Icon -eq $black) 'Flash must use cached black icon'
@@ -367,6 +552,7 @@ try {
 } finally {
     $flashTimer.Dispose()
     $pauseTimer.Dispose()
+    $scheduleTimer.Dispose()
     $fireTimer.Dispose()
     $notifier.Dispose()
     $original.Dispose()

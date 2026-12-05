@@ -249,11 +249,11 @@ This uses the execution-state API, not a separate power-request handle created w
 - KeepAwake is enabled; and
 - scheduling is disabled, or the current time belongs to an enabled schedule window on an applicable day.
 
-Evaluation happens during initialization/Start/settings application, on heartbeat ticks, and through the independent one-second activity timer. A schedule does not have to wait for the next multi-minute heartbeat. On an inactive-to-active application transition, the application also sends an immediate F24 keystroke, independently of whether the optional power request is enabled or succeeds.
+Evaluation happens during initialization/Start/settings application, on active heartbeat ticks, at the next schedule boundary or pause deadline, and after clock/time-zone changes or resume. The next-event scheduling timer replaces the former one-second activity poll. A schedule does not have to wait for the next multi-minute heartbeat. On an inactive-to-active application transition, the application also sends an immediate F24 keystroke, independently of whether the optional power request is enabled or succeeds.
 
 The cached `powerRequestActive` field records the last successfully applied power-request state; `wasActive` separately tracks application/schedule activity for F24 activation. As long as the desired power state matches `powerRequestActive`, the application does not repeatedly reissue the same persistent execution-state request. Separating the two states allows checkbox changes and power-API failures without suppressing or duplicating F24 activation.
 
-These checks use WinForms timers, so the one-second interval is not a hard real-time guarantee: UI message-loop delays and suspension can delay processing.
+These checks use WinForms timers rather than a real-time scheduler: UI message-loop delays and suspension can delay processing. Each callback reevaluates the current state and rearms the next applicable event instead of replaying missed boundaries.
 
 ### When the request is released
 
@@ -280,7 +280,7 @@ The power-management request is an addition, not a replacement for the keystroke
 - When enabled, the Windows request protects against idle sleep/display-off between keystrokes.
 - F24 is still sent on application activation and at the configured “Fire Every” interval while active, whether the checkbox is checked or not. With the checkbox off, an interval longer than the Windows idle timeout can still allow idle sleep.
 - The power API itself does not simulate keyboard/mouse input, but the retained F24 feature still does. Foreground applications can potentially respond to that input.
-- Tray flashing remains associated with F24 firing or a tray double-click, not with every one-second activity check.
+- Tray flashing remains associated with F24 firing or a tray double-click, not with schedule/deadline checks.
 
 Consequently, changing “Fire Every” changes the keystroke frequency, not the duration of the continuous Windows execution requirement.
 
@@ -289,7 +289,7 @@ Consequently, changing “Fire Every” changes the keystroke frequency, not the
 `SetThreadExecutionState` returns zero on failure. During an activity transition, the application then:
 
 1. Sets the tray tooltip to `KeepAwake: power request failed`.
-2. Leaves `powerRequestActive` unchanged, allowing subsequent checks to retry while the desired and last successful power states differ. F24 activity proceeds independently. This also retries a failed release after unchecking the option.
+2. Leaves `powerRequestActive` unchanged and arms a one-shot retry with backoff of 5, 10, 20, 40, then at most 60 seconds while the desired and last successful power states differ. F24 activity proceeds independently. This also retries a failed release after unchecking the option. A successful operation or cancellation clears the retry; a changed desired state is evaluated immediately.
 3. Records a warning that can be displayed by the startup `OnShown` handler if the failure occurs before that handler runs.
 
 A later successful transition restores the normal tooltip. A failure occurring after startup is indicated through the tooltip; it does not open a new warning dialog. The normal-disposal release call is best-effort and its return value is not checked; thread termination also ends the requirement.
@@ -363,3 +363,51 @@ Unlike SendInput, `keybd_event` returns no inserted-event count or success indic
 - Added checks cover selector options/default/layout, initialization from each saved choice, validated stored input-method values, rejection before mutation of an unsupported method, legacy F24 press/release ordering, mutually exclusive API dispatch, switching back to SendInput, and suppression of legacy input while stopped/outside schedules/shutting down.
 - Both native keyboard APIs and the power API are overridden in tests. No actual keystrokes, power requests, or real KeepAwake settings changes were made during verification. End-to-end delivery and visible UI interaction remain manual checks.
 - The 600-conversion icon stress check remained stable: USER 16 → 16; GDI 18 → 18.
+
+## Next-event scheduling — replacing one-second polling
+
+The former one-second schedule and pause checks have been replaced with next-event scheduling. The earlier implementation/results sections above are historical milestones; this section describes the latest timer behavior.
+
+### Timer responsibilities
+
+| Timer | Current behavior |
+| --- | --- |
+| Schedule/deadline timer (existing `IconRefreshTimer`) | Waits directly for the earliest effective schedule transition or automatic-pause deadline. Stops in its callback, reevaluates current state, and rearms for the next event. Remains disabled when no event is pending. |
+| F24 heartbeat (`KeyStrokeTimer`) | Runs at the configured minute interval only while actively keeping awake. Stops outside applicable schedule windows or when disabled/paused. Schedule entry still sends one immediate F24 pair and starts the periodic heartbeat. |
+| Power retry (existing `PauseAfterTimer`) | No longer polls the pause deadline. Runs only after a failed power request/release, using a one-shot retry with 5/10/20/40/60-second capped backoff. Success, cancellation, or a change in desired state clears/recalculates the retry. |
+| Tray animation (`flashTimer`) | Unchanged: runs at 100 ms only for the short tray-flash animation. |
+
+The older timer field/handler names were retained to avoid unnecessary designer churn; their current responsibilities are listed above. No new settings or configuration changes are required.
+
+For example, at 07:00 with the next schedule starting at 08:00, no earlier pause deadline, and no pending power failure, the scheduler waits one hour. The heartbeat remains stopped during that hour. If scheduling and automatic pause are both disabled, continuous active operation needs only the heartbeat; there is no schedule-poll timer running in the background. When stopped with no failed power release outstanding, all these recurring activity timers are idle (apart from an already-running short animation or initial splash).
+
+### Boundary calculation and timing semantics
+
+- The scheduler considers enabled windows on active starting days, including an overnight window that started the previous day. Start is inclusive and end is exclusive, as before.
+- It skips internal endpoints of overlapping or adjoining windows when the combined active/inactive state does not change. There is no unnecessary deactivate/reactivate cycle at an overlap boundary.
+- A two-week future lookahead handles weekly recurrence even if a selected window is completely skipped by a daylight-saving spring-forward gap.
+- Local boundary candidates are converted to UTC. Ambiguous fall-back times include both possible occurrences; invalid spring-forward boundaries advance to the first valid local instant. UTC-offset transitions are also considered, because moving the clock backward can change membership even when no configured endpoint occurs at that instant.
+- Time-zone offset searches are bounded calculations performed when computing a deadline, not an hourly polling timer or a background worker.
+- Automatic pause still uses its existing absolute UTC deadline. Unchanged settings application preserves that deadline. The earlier of pause and schedule transition determines the next scheduler callback.
+- Delays round upward to milliseconds and clamp to the WinForms timer's valid range. Early callbacks rearm for the remaining delay. Late callbacks inspect the current state rather than replaying every missed event.
+- A delayed callback or suspension can still miss an entire short window. This change does not create a wake timer, make WinForms real-time, or inject a burst of catch-up keystrokes.
+
+### Clock, time-zone, resume, and cleanup
+
+The form subscribes to Windows system time changes, resume notifications, and general/locale preference changes that may include time-zone changes. Notifications are marshaled to the UI thread using `BeginInvoke`; recalculation clears the cached local time-zone data and evaluates current schedule/deadline state.
+
+On resume, an active optional power request is reasserted without duplicating F24 activation if the application was already active. An expired pause deadline disables the application before sending further input. Power retries also recalculate after a system-time/resume notification.
+
+Subscriptions are removed when the form handle is destroyed and during disposal, and restored if its handle is recreated. Queued callbacks check shutdown state. All Windows execution-state requests remain on the UI thread, preserving their thread-associated ownership.
+
+### Verification results
+
+- Added a failing regression check first to establish that the old implementation lacked next-boundary calculation.
+- Debug and Release builds passed with **0 warnings / 0 errors**.
+- **174 regression checks passed in each configuration**, including previous keyboard-method, settings, resource, and power-option coverage.
+- New checks cover same-day and overnight boundaries, exact endpoints, weekly recurrence, overlapping/adjoining windows, inactive weekdays, pause precedence, and safe timer-delay rounding/clamping.
+- Deterministic custom-time-zone checks cover spring-forward gaps (including a fully skipped weekly window), fall-back repeated windows, and the rollback instant itself.
+- Timer/state tests cover waiting an hour rather than polling, early and delayed callbacks, start/stop of the heartbeat at schedule entry/exit, clock jumps in both directions, time-zone recalculation, resume reassertion, automatic pause/save/release, retry delays capped at 60 seconds, and retry cancellation.
+- The 600-conversion icon stress check remained stable: **USER 14 → 14; GDI 18 → 18**. Earlier resource baseline/count values in this document are historical runs, not a growth measurement between versions.
+- Native keyboard and power APIs are mocked, clock/time-zone values are controlled in the state tests, and persistence during automatic-pause tests is overridden. No real KeepAwake settings, keyboard input, power requests, or system time-zone/clock settings were changed.
+- Actual Windows notification delivery, UI-thread marshaling/handle recreation, sleep/resume behavior, and foreground input delivery remain desktop integration checks. CPU/battery savings have not been benchmarked; the verified optimization is removal of continuous one-second activity polling and idle heartbeat callbacks.

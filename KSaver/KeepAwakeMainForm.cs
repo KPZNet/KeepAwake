@@ -149,7 +149,12 @@ namespace KSaver
         private System.Windows.Forms.Timer flashTimer;
         private Icon blackIcon;
         private int flashStep;
-        private bool shuttingDown;
+        private volatile bool shuttingDown;
+        private bool systemEventsSubscribed;
+        private bool reapplyPowerRequest;
+        private bool? lastPowerRequestDesired;
+        private DateTime? powerRetryUtc;
+        private int powerRetryAttempt;
         private bool wasActive;
         private bool usePowerManagement;
         private KeyboardInputMethod inputMethod;
@@ -165,6 +170,9 @@ namespace KSaver
         private const uint Continuous = 0x80000000;
         private const uint SystemRequired = 0x00000001;
         private const uint DisplayRequired = 0x00000002;
+
+        protected virtual DateTime UtcNow { get { return DateTime.UtcNow; } }
+        protected virtual TimeZoneInfo ScheduleTimeZone { get { return TimeZoneInfo.Local; } }
 
         /// <summary>
         /// KeepAwakeMainForm Constructor
@@ -190,9 +198,7 @@ namespace KSaver
             // Refresh the tray icon periodically so schedule state changes
             // (entering/leaving a schedule window or active day) are reflected.
             IconRefreshTimer = new System.Windows.Forms.Timer(this.components);
-            IconRefreshTimer.Interval = 1000;
             IconRefreshTimer.Tick += IconRefreshTimer_Tick;
-            IconRefreshTimer.Enabled = true;
 
             Initialize();
         }
@@ -207,14 +213,10 @@ namespace KSaver
             int interval = checked(AppFireRate * 60 * 1000);
             if (KeyStrokeTimer.Interval != interval)
                 KeyStrokeTimer.Interval = interval;
-            KeyStrokeTimer.Enabled = IsEnabled;
-
             if (!IsEnabled || AppPauseAfterOn != 1)
                 pauseDeadlineUtc = null;
             else if (!pauseDeadlineUtc.HasValue)
-                pauseDeadlineUtc = DateTime.UtcNow.AddHours(AppPauseAfter);
-            PauseAfterTimer.Interval = 1000;
-            PauseAfterTimer.Enabled = pauseDeadlineUtc.HasValue;
+                pauseDeadlineUtc = UtcNow.AddHours(AppPauseAfter);
             RefreshActivity();
         }
 
@@ -378,7 +380,7 @@ namespace KSaver
             return ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException;
         }
 
-        private void SaveSettings()
+        protected virtual void SaveSettings()
         {
             try
             {
@@ -446,6 +448,121 @@ namespace KSaver
             base.OnShown(e);
             if (settingsWarning != null)
                 MessageBox.Show(this, settingsWarning, "KeepAwake settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        private DateTime? GetNextScheduleBoundaryUtc(DateTime nowUtc, TimeZoneInfo zone)
+        {
+            if (!IsEnabled || AppUseSchedule != 1)
+                return null;
+            DateTime localDate = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone).Date;
+            ushort[] enabled = { AppSchedule.UseScheduleOne, AppSchedule.UseScheduleTwo,
+                AppSchedule.UseScheduleThree, AppSchedule.UseScheduleFour };
+            DateTime[] from = { AppSchedule.ScheduleOneFrom, AppSchedule.ScheduleTwoFrom,
+                AppSchedule.ScheduleThreeFrom, AppSchedule.ScheduleFourFrom };
+            DateTime[] to = { AppSchedule.ScheduleOneTo, AppSchedule.ScheduleTwoTo,
+                AppSchedule.ScheduleThreeTo, AppSchedule.ScheduleFourTo };
+            HashSet<DateTime> candidates = new HashSet<DateTime>();
+            for (int day = -1; day <= 14; day++)
+            {
+                DateTime date = DateTime.SpecifyKind(localDate.AddDays(day), DateTimeKind.Unspecified);
+                if (!IsDayActive(date.DayOfWeek))
+                    continue;
+                for (int i = 0; i < enabled.Length; i++)
+                {
+                    if (enabled[i] != 1 || from[i].TimeOfDay == to[i].TimeOfDay)
+                        continue;
+                    AddBoundaryCandidates(candidates, date.Add(from[i].TimeOfDay), zone);
+                    AddBoundaryCandidates(candidates, date.AddDays(from[i].TimeOfDay > to[i].TimeOfDay ? 1 : 0)
+                        .Add(to[i].TimeOfDay), zone);
+                }
+            }
+            if (candidates.Count == 0)
+                return null;
+            DateTime limit = FindNextScheduleChange(candidates, nowUtc, zone) ?? nowUtc.AddDays(15);
+            for (DateTime probe = nowUtc; probe < limit;)
+            {
+                DateTime end = probe.AddHours(1) < limit ? probe.AddHours(1) : limit;
+                TimeSpan offset = zone.GetUtcOffset(probe);
+                if (zone.GetUtcOffset(end) != offset)
+                {
+                    long low = probe.Ticks;
+                    long high = end.Ticks;
+                    while (high - low > 1)
+                    {
+                        long middle = low + (high - low) / 2;
+                        if (zone.GetUtcOffset(new DateTime(middle, DateTimeKind.Utc)) == offset)
+                            low = middle;
+                        else
+                            high = middle;
+                    }
+                    candidates.Add(new DateTime(high, DateTimeKind.Utc));
+                }
+                probe = end;
+            }
+            return FindNextScheduleChange(candidates, nowUtc, zone);
+        }
+
+        private DateTime? FindNextScheduleChange(IEnumerable<DateTime> candidates, DateTime nowUtc, TimeZoneInfo zone)
+        {
+            bool active = InSchedule(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone));
+            foreach (DateTime candidate in candidates.Where(time => time > nowUtc).OrderBy(time => time))
+            {
+                if (InSchedule(TimeZoneInfo.ConvertTimeFromUtc(candidate, zone)) != active)
+                    return candidate;
+            }
+            return null;
+        }
+
+        private static void AddBoundaryCandidates(ISet<DateTime> candidates, DateTime local, TimeZoneInfo zone)
+        {
+            if (zone.IsInvalidTime(local))
+            {
+                DateTime valid = local.AddHours(1);
+                while (zone.IsInvalidTime(valid))
+                    valid = valid.AddHours(1);
+                long low = local.Ticks;
+                long high = valid.Ticks;
+                while (high - low > 1)
+                {
+                    long middle = low + (high - low) / 2;
+                    if (zone.IsInvalidTime(new DateTime(middle, DateTimeKind.Unspecified)))
+                        low = middle;
+                    else
+                        high = middle;
+                }
+                local = new DateTime(high, DateTimeKind.Unspecified);
+            }
+            if (zone.IsAmbiguousTime(local))
+            {
+                foreach (TimeSpan offset in zone.GetAmbiguousTimeOffsets(local))
+                    candidates.Add(new DateTime(local.Ticks - offset.Ticks, DateTimeKind.Utc));
+            }
+            else
+                candidates.Add(TimeZoneInfo.ConvertTimeToUtc(local, zone));
+        }
+
+        private DateTime? GetNextActivityEventUtc(DateTime nowUtc, TimeZoneInfo zone)
+        {
+            if (!IsEnabled)
+                return null;
+            DateTime? next = GetNextScheduleBoundaryUtc(nowUtc, zone);
+            if (pauseDeadlineUtc.HasValue && (!next.HasValue || pauseDeadlineUtc.Value < next.Value))
+                next = pauseDeadlineUtc;
+            return next;
+        }
+
+        private static int TimerDelayMilliseconds(DateTime nowUtc, DateTime dueUtc)
+        {
+            return (int)Math.Max(1, Math.Min(int.MaxValue, Math.Ceiling((dueUtc - nowUtc).TotalMilliseconds)));
+        }
+
+        private static void ArmTimer(System.Windows.Forms.Timer timer, DateTime? dueUtc, DateTime nowUtc)
+        {
+            timer.Stop();
+            if (!dueUtc.HasValue)
+                return;
+            timer.Interval = TimerDelayMilliseconds(nowUtc, dueUtc.Value);
+            timer.Start();
         }
 
         /// <summary>
@@ -596,6 +713,7 @@ namespace KSaver
         /// </summary>
         private void IconRefreshTimer_Tick(object sender, EventArgs e)
         {
+            IconRefreshTimer.Stop();
             RefreshActivity();
         }
 
@@ -603,12 +721,14 @@ namespace KSaver
         {
             if (shuttingDown)
                 return;
-            if (pauseDeadlineUtc.HasValue && DateTime.UtcNow >= pauseDeadlineUtc.Value)
+            DateTime nowUtc = UtcNow;
+            if (pauseDeadlineUtc.HasValue && nowUtc >= pauseDeadlineUtc.Value)
             {
                 SetEnabled(false);
                 return;
             }
             bool active = IsActivelyKeepingAwake();
+            KeyStrokeTimer.Enabled = active;
             UpdatePowerRequest(active);
             if (active != wasActive)
             {
@@ -617,24 +737,48 @@ namespace KSaver
                     Fire(VK_F24, 0);
             }
             UpdateTrayIcon();
+            ArmTimer(IconRefreshTimer, GetNextActivityEventUtc(nowUtc, ScheduleTimeZone), UtcNow);
         }
 
         private void UpdatePowerRequest(bool active)
         {
             bool requested = usePowerManagement && active;
-            if (requested == powerRequestActive)
+            DateTime nowUtc = UtcNow;
+            if (lastPowerRequestDesired != requested)
             {
-                if (!requested)
-                    KTrayNotifier.Text = "Keep Awake!";
+                lastPowerRequestDesired = requested;
+                powerRetryUtc = null;
+                powerRetryAttempt = 0;
+            }
+            if (!requested)
+                reapplyPowerRequest = false;
+            if (requested == powerRequestActive && !reapplyPowerRequest)
+            {
+                powerRetryUtc = null;
+                powerRetryAttempt = 0;
+                PauseAfterTimer.Stop();
+                KTrayNotifier.Text = "Keep Awake!";
+                return;
+            }
+            if (powerRetryUtc.HasValue && nowUtc < powerRetryUtc.Value)
+            {
+                ArmTimer(PauseAfterTimer, powerRetryUtc, nowUtc);
                 return;
             }
             if (SetPowerExecutionState(requested ? Continuous | SystemRequired | DisplayRequired : Continuous) == 0)
             {
                 settingsWarning = "Windows rejected the power request. Sleep prevention may be unavailable.";
                 KTrayNotifier.Text = "KeepAwake: power request failed";
+                powerRetryUtc = nowUtc.AddSeconds(Math.Min(60, 5 << powerRetryAttempt));
+                powerRetryAttempt = Math.Min(4, powerRetryAttempt + 1);
+                ArmTimer(PauseAfterTimer, powerRetryUtc, UtcNow);
                 return;
             }
             powerRequestActive = requested;
+            reapplyPowerRequest = false;
+            powerRetryUtc = null;
+            powerRetryAttempt = 0;
+            PauseAfterTimer.Stop();
             KTrayNotifier.Text = "Keep Awake!";
         }
 
@@ -660,7 +804,7 @@ namespace KSaver
                 return true;
             }
 
-            return InSchedule(DateTime.Now);
+            return InSchedule(TimeZoneInfo.ConvertTimeFromUtc(UtcNow, ScheduleTimeZone));
         }
 
         /// <summary>
@@ -711,8 +855,8 @@ namespace KSaver
         /// </summary>
         private void PauseAfterTimer_Tick(object sender, EventArgs e)
         {
-            if (pauseDeadlineUtc.HasValue && DateTime.UtcNow >= pauseDeadlineUtc.Value)
-                SetEnabled(false);
+            PauseAfterTimer.Stop();
+            RefreshActivity();
         }
 
         private void SetEnabled(bool enabled)
@@ -842,9 +986,78 @@ namespace KSaver
             UpdateTrayIcon();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (systemEventsSubscribed || DesignMode)
+                return;
+            SystemEvents.TimeChanged += SystemTimeChanged;
+            SystemEvents.PowerModeChanged += SystemPowerModeChanged;
+            SystemEvents.UserPreferenceChanged += SystemUserPreferenceChanged;
+            systemEventsSubscribed = true;
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            UnsubscribeSystemEvents();
+            base.OnHandleDestroyed(e);
+        }
+
+        private void UnsubscribeSystemEvents()
+        {
+            if (!systemEventsSubscribed)
+                return;
+            SystemEvents.TimeChanged -= SystemTimeChanged;
+            SystemEvents.PowerModeChanged -= SystemPowerModeChanged;
+            SystemEvents.UserPreferenceChanged -= SystemUserPreferenceChanged;
+            systemEventsSubscribed = false;
+        }
+
+        private void SystemTimeChanged(object sender, EventArgs e)
+        {
+            QueueSystemRefresh(false);
+        }
+
+        private void SystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+                QueueSystemRefresh(true);
+        }
+
+        private void SystemUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Locale)
+                QueueSystemRefresh(false);
+        }
+
+        private void QueueSystemRefresh(bool resume)
+        {
+            if (shuttingDown || !IsHandleCreated)
+                return;
+            try
+            {
+                BeginInvoke((MethodInvoker)(() => RecalculateAfterSystemChange(resume)));
+            }
+            catch (InvalidOperationException) when (shuttingDown || IsDisposed || !IsHandleCreated)
+            {
+            }
+        }
+
+        private void RecalculateAfterSystemChange(bool resume)
+        {
+            if (shuttingDown)
+                return;
+            TimeZoneInfo.ClearCachedData();
+            reapplyPowerRequest |= resume;
+            powerRetryUtc = null;
+            powerRetryAttempt = 0;
+            RefreshActivity();
+        }
+
         private void MainForm_Disposed(object sender, EventArgs e)
         {
             shuttingDown = true;
+            UnsubscribeSystemEvents();
             if (powerRequestActive)
                 SetPowerExecutionState(Continuous);
             colorIcon?.Dispose();
