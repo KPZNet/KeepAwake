@@ -33,6 +33,9 @@
             this.label2 = new System.Windows.Forms.Label();
             this.groupBox1 = new System.Windows.Forms.GroupBox();
             this.AppIsEnabled = new System.Windows.Forms.CheckBox();
+            this.UsePowerManagement = new System.Windows.Forms.CheckBox();
+            this.InputMethod = new System.Windows.Forms.ComboBox();
+            this.InputMethodLabel = new System.Windows.Forms.Label();
             this.label3 = new System.Windows.Forms.Label();
             this.label1 = new System.Windows.Forms.Label();
             this.HoursToClose = new System.Windows.Forms.NumericUpDown();
@@ -97,6 +100,26 @@
             // 
             // groupBox1
             // 
+            this.UsePowerManagement.AutoSize = true;
+            this.UsePowerManagement.Location = new System.Drawing.Point(17, 180);
+            this.UsePowerManagement.Name = "UsePowerManagement";
+            this.UsePowerManagement.TabIndex = 13;
+            this.UsePowerManagement.Text = "Use Windows power management";
+            this.UsePowerManagement.UseVisualStyleBackColor = true;
+            this.InputMethodLabel.AutoSize = true;
+            this.InputMethodLabel.Location = new System.Drawing.Point(17, 219);
+            this.InputMethodLabel.Name = "InputMethodLabel";
+            this.InputMethodLabel.Text = "Keyboard input";
+            this.InputMethod.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.InputMethod.Items.AddRange(new object[] { "SendInput", "keybd_event" });
+            this.InputMethod.SelectedIndex = 0;
+            this.InputMethod.Location = new System.Drawing.Point(200, 216);
+            this.InputMethod.Name = "InputMethod";
+            this.InputMethod.Size = new System.Drawing.Size(225, 28);
+            this.InputMethod.TabIndex = 14;
+            this.groupBox1.Controls.Add(this.InputMethodLabel);
+            this.groupBox1.Controls.Add(this.InputMethod);
+            this.groupBox1.Controls.Add(this.UsePowerManagement);
             this.groupBox1.Controls.Add(this.AppIsEnabled);
             this.groupBox1.Controls.Add(this.label3);
             this.groupBox1.Controls.Add(this.label1);
@@ -108,7 +131,7 @@
             this.groupBox1.Margin = new System.Windows.Forms.Padding(4, 5, 4, 5);
             this.groupBox1.Name = "groupBox1";
             this.groupBox1.Padding = new System.Windows.Forms.Padding(4, 5, 4, 5);
-            this.groupBox1.Size = new System.Drawing.Size(451, 179);
+            this.groupBox1.Size = new System.Drawing.Size(451, 259);
             this.groupBox1.TabIndex = 6;
             this.groupBox1.TabStop = false;
             this.groupBox1.Text = "KeepAwake Settings";
@@ -219,7 +242,7 @@
             this.groupBox2.Controls.Add(this.DayActiveThursday);
             this.groupBox2.Controls.Add(this.DayActiveFriday);
             this.groupBox2.Controls.Add(this.DayActiveSaturday);
-            this.groupBox2.Location = new System.Drawing.Point(18, 206);
+            this.groupBox2.Location = new System.Drawing.Point(18, 286);
             this.groupBox2.Margin = new System.Windows.Forms.Padding(4, 5, 4, 5);
             this.groupBox2.Name = "groupBox2";
             this.groupBox2.Padding = new System.Windows.Forms.Padding(4, 5, 4, 5);
@@ -495,7 +518,7 @@
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.BackColor = System.Drawing.Color.White;
             this.CancelButton = this.CancelConfig;
-            this.ClientSize = new System.Drawing.Size(634, 556);
+            this.ClientSize = new System.Drawing.Size(634, 636);
             this.ControlBox = false;
             this.Controls.Add(this.groupBox2);
             this.Controls.Add(this.ApplyConfig);
@@ -550,6 +573,9 @@
         private System.Windows.Forms.DateTimePicker ScheduleOneFrom;
         private System.Windows.Forms.Button ApplyConfig;
         private System.Windows.Forms.CheckBox AppIsEnabled;
+        private System.Windows.Forms.CheckBox UsePowerManagement;
+        private System.Windows.Forms.ComboBox InputMethod;
+        private System.Windows.Forms.Label InputMethodLabel;
         private System.Windows.Forms.PictureBox pictureBox1;
         private System.Windows.Forms.Label labelActiveDays;
         private System.Windows.Forms.CheckBox DayActiveSunday;

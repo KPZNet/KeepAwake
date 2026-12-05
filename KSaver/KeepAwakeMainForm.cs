@@ -12,6 +12,8 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using System.IO;
 using System.Threading.Tasks;
+using System.Globalization;
+using System.Security;
 
 
 namespace KSaver
@@ -42,6 +44,12 @@ namespace KSaver
         public ushort ActiveSaturday;
     }
 
+    public enum KeyboardInputMethod
+    {
+        SendInput = 0,
+        KeybdEvent = 1
+    }
+
     /// <summary>
     /// KeepAwakeMainForm
     /// </summary>
@@ -50,8 +58,55 @@ namespace KSaver
         /// <summary>
         /// DLL Imports
         /// </summary>
-        [DllImport("user32.dll", EntryPoint = "keybd_event", CharSet = CharSet.Auto, ExactSpelling = true)]
-        private static extern void keybd_event(byte vk, byte scan, int flags, int extrainfo);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
+
+        [StructLayout(LayoutKind.Sequential)]
+        protected struct Input
+        {
+            public uint Type;
+            public InputUnion Data;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        protected struct InputUnion
+        {
+            [FieldOffset(0)] public KeyboardInput Keyboard;
+            [FieldOffset(0)] public MouseInput Mouse;
+            [FieldOffset(0)] public HardwareInput Hardware;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        protected struct KeyboardInput
+        {
+            public ushort VirtualKey;
+            public ushort ScanCode;
+            public uint Flags;
+            public uint Time;
+            public UIntPtr ExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        protected struct MouseInput
+        {
+            public int X;
+            public int Y;
+            public uint MouseData;
+            public uint Flags;
+            public uint Time;
+            public UIntPtr ExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        protected struct HardwareInput
+        {
+            public uint Message;
+            public ushort LowParameter;
+            public ushort HighParameter;
+        }
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
@@ -91,6 +146,25 @@ namespace KSaver
         /// boundaries are reflected even when no keystroke is being fired.
         /// </summary>
         private System.Windows.Forms.Timer IconRefreshTimer;
+        private System.Windows.Forms.Timer flashTimer;
+        private Icon blackIcon;
+        private int flashStep;
+        private bool shuttingDown;
+        private bool wasActive;
+        private bool usePowerManagement;
+        private KeyboardInputMethod inputMethod;
+        private bool powerRequestActive;
+        private DateTime? pauseDeadlineUtc;
+        private string settingsWarning;
+        public event EventHandler EnabledStateChanged;
+        public bool IsEnabled { get { return AppEnabled == 1; } }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint SetThreadExecutionState(uint flags);
+
+        private const uint Continuous = 0x80000000;
+        private const uint SystemRequired = 0x00000001;
+        private const uint DisplayRequired = 0x00000002;
 
         /// <summary>
         /// KeepAwakeMainForm Constructor
@@ -103,6 +177,10 @@ namespace KSaver
             // Cache the original color icon from the designer-loaded tray icon.
             colorIcon = (Icon)KTrayNotifier.Icon.Clone();
             grayIcon = ConvertIconToGrayscale(colorIcon);
+            blackIcon = SetIconToBlack(colorIcon);
+            flashTimer = new System.Windows.Forms.Timer(this.components) { Interval = 100 };
+            flashTimer.Tick += FlashTimer_Tick;
+            Disposed += MainForm_Disposed;
 
             ReadRegistry(ref AppFireRate, ref AppEnabled, ref AppPauseAfterOn, ref AppPauseAfter, ref AppUseSchedule, ref AppSchedule);
 
@@ -112,7 +190,7 @@ namespace KSaver
             // Refresh the tray icon periodically so schedule state changes
             // (entering/leaving a schedule window or active day) are reflected.
             IconRefreshTimer = new System.Windows.Forms.Timer(this.components);
-            IconRefreshTimer.Interval = 30000;
+            IconRefreshTimer.Interval = 1000;
             IconRefreshTimer.Tick += IconRefreshTimer_Tick;
             IconRefreshTimer.Enabled = true;
 
@@ -124,51 +202,54 @@ namespace KSaver
         /// </summary>
         void Initialize()
         {
-            KeyStrokeTimer.Enabled = false;
-            PauseAfterTimer.Enabled = false;
+            ntStop.Enabled = IsEnabled;
+            ntStart.Enabled = !IsEnabled;
+            int interval = checked(AppFireRate * 60 * 1000);
+            if (KeyStrokeTimer.Interval != interval)
+                KeyStrokeTimer.Interval = interval;
+            KeyStrokeTimer.Enabled = IsEnabled;
 
-            if (AppEnabled == 0)
-            {
-                ntStop.Enabled = false;
-                ntStart.Enabled = true;
-               
-            }
-            else
-            {
-                ntStop.Enabled = true;
-                ntStart.Enabled = false;
-            }
-
-            if (AppEnabled == 1)
-            {
-                KeyStrokeTimer.Interval = AppFireRate * 60 * 1000;
-                KeyStrokeTimer.Enabled = true;
-
-                if (AppPauseAfterOn == 1)
-                {
-                    PauseAfterTimer.Interval = AppPauseAfter * 60 * 60 * 1000;
-                    PauseAfterTimer.Enabled = true;
-                }
-            }
-
-            WriteRegistry(AppFireRate, AppEnabled, AppPauseAfterOn, AppPauseAfter, AppUseSchedule, AppSchedule);
-
-            UpdateTrayIcon();
+            if (!IsEnabled || AppPauseAfterOn != 1)
+                pauseDeadlineUtc = null;
+            else if (!pauseDeadlineUtc.HasValue)
+                pauseDeadlineUtc = DateTime.UtcNow.AddHours(AppPauseAfter);
+            PauseAfterTimer.Interval = 1000;
+            PauseAfterTimer.Enabled = pauseDeadlineUtc.HasValue;
+            RefreshActivity();
         }
 
         /// <summary>
         /// UpdateValues
         /// </summary>       
-        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule)
+        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod)
         {
+            if (keyboardMethod != KeyboardInputMethod.SendInput && keyboardMethod != KeyboardInputMethod.KeybdEvent)
+                throw new ArgumentException("Choose SendInput or keybd_event for keyboard input.");
+            ValidateSettings(fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, schedule);
+            schedule.ScheduleOneFrom = NormalizeTime(schedule.ScheduleOneFrom);
+            schedule.ScheduleOneTo = NormalizeTime(schedule.ScheduleOneTo);
+            schedule.ScheduleTwoFrom = NormalizeTime(schedule.ScheduleTwoFrom);
+            schedule.ScheduleTwoTo = NormalizeTime(schedule.ScheduleTwoTo);
+            schedule.ScheduleThreeFrom = NormalizeTime(schedule.ScheduleThreeFrom);
+            schedule.ScheduleThreeTo = NormalizeTime(schedule.ScheduleThreeTo);
+            schedule.ScheduleFourFrom = NormalizeTime(schedule.ScheduleFourFrom);
+            schedule.ScheduleFourTo = NormalizeTime(schedule.ScheduleFourTo);
+            bool enabledChanged = AppEnabled != keepAwakeEnabled;
+            if (enabledChanged || AppPauseAfterOn != pauseAfterOn || AppPauseAfter != pauseAfter)
+                pauseDeadlineUtc = null;
             AppFireRate = fireRate;
             AppPauseAfterOn = pauseAfterOn;
             AppPauseAfter = pauseAfter;
             AppEnabled = keepAwakeEnabled;
             AppUseSchedule = useSchedule;
             AppSchedule = schedule;
+            usePowerManagement = powerManagementEnabled;
+            inputMethod = keyboardMethod;
 
             Initialize();
+            SaveSettings();
+            if (enabledChanged)
+                EnabledStateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         /// <summary>
@@ -176,38 +257,40 @@ namespace KSaver
         /// </summary>
         void WriteRegistry(ushort fireRate, ushort appEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedules)
         {
-            Microsoft.Win32.RegistryKey KSaverKey;
-            KSaverKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey("KeepAwake");
-            KSaverKey.SetValue("FireRate", fireRate, RegistryValueKind.DWord);
-            KSaverKey.SetValue("AppEnabled", appEnabled, RegistryValueKind.DWord);
-            KSaverKey.SetValue("PauseAfterOn", pauseAfterOn, RegistryValueKind.DWord);
-            KSaverKey.SetValue("PauseAfter", pauseAfter, RegistryValueKind.DWord);
+            using (RegistryKey KSaverKey = Registry.CurrentUser.CreateSubKey("KeepAwake"))
+            {
+                KSaverKey.SetValue("FireRate", fireRate, RegistryValueKind.DWord);
+                KSaverKey.SetValue("AppEnabled", appEnabled, RegistryValueKind.DWord);
+                KSaverKey.SetValue("PauseAfterOn", pauseAfterOn, RegistryValueKind.DWord);
+                KSaverKey.SetValue("PauseAfter", pauseAfter, RegistryValueKind.DWord);
 
-            KSaverKey.SetValue("UseSchedule", useSchedule, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UseSchedule", useSchedule, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UsePowerManagement", usePowerManagement ? 1 : 0, RegistryValueKind.DWord);
+                KSaverKey.SetValue("KeyboardInputMethod", (int)inputMethod, RegistryValueKind.DWord);
 
-            KSaverKey.SetValue("UseScheduleOne", schedules.UseScheduleOne, RegistryValueKind.DWord);
-            KSaverKey.SetValue("UseScheduleTwo", schedules.UseScheduleTwo, RegistryValueKind.DWord);
-            KSaverKey.SetValue("UseScheduleThree", schedules.UseScheduleThree, RegistryValueKind.DWord);
-            KSaverKey.SetValue("UseScheduleFour", schedules.UseScheduleFour, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UseScheduleOne", schedules.UseScheduleOne, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UseScheduleTwo", schedules.UseScheduleTwo, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UseScheduleThree", schedules.UseScheduleThree, RegistryValueKind.DWord);
+                KSaverKey.SetValue("UseScheduleFour", schedules.UseScheduleFour, RegistryValueKind.DWord);
 
-            KSaverKey.SetValue("ScheduleOneFrom", schedules.ScheduleOneFrom.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleOneTo", schedules.ScheduleOneTo.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleTwoFrom", schedules.ScheduleTwoFrom.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleTwoTo", schedules.ScheduleTwoTo.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleThreeFrom", schedules.ScheduleThreeFrom.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleThreeTo", schedules.ScheduleThreeTo.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleFourFrom", schedules.ScheduleFourFrom.ToString(), RegistryValueKind.String);
-            KSaverKey.SetValue("ScheduleFourTo", schedules.ScheduleFourTo.ToString(), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleOneFrom", schedules.ScheduleOneFrom.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleOneTo", schedules.ScheduleOneTo.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleTwoFrom", schedules.ScheduleTwoFrom.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleTwoTo", schedules.ScheduleTwoTo.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleThreeFrom", schedules.ScheduleThreeFrom.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleThreeTo", schedules.ScheduleThreeTo.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleFourFrom", schedules.ScheduleFourFrom.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                KSaverKey.SetValue("ScheduleFourTo", schedules.ScheduleFourTo.ToString("HH:mm:ss", CultureInfo.InvariantCulture), RegistryValueKind.String);
 
-            KSaverKey.SetValue("ActiveSunday", schedules.ActiveSunday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveMonday", schedules.ActiveMonday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveTuesday", schedules.ActiveTuesday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveWednesday", schedules.ActiveWednesday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveThursday", schedules.ActiveThursday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveFriday", schedules.ActiveFriday, RegistryValueKind.DWord);
-            KSaverKey.SetValue("ActiveSaturday", schedules.ActiveSaturday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveSunday", schedules.ActiveSunday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveMonday", schedules.ActiveMonday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveTuesday", schedules.ActiveTuesday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveWednesday", schedules.ActiveWednesday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveThursday", schedules.ActiveThursday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveFriday", schedules.ActiveFriday, RegistryValueKind.DWord);
+                KSaverKey.SetValue("ActiveSaturday", schedules.ActiveSaturday, RegistryValueKind.DWord);
 
-            KSaverKey.Close();
+            }
         }
 
         /// <summary>
@@ -221,9 +304,9 @@ namespace KSaver
             ushort defaultAppEnabled = 1;
             ushort defaultUseSchedule = 0;
             ushort defaultDayActive = 1;
-            string defaultTimeStringFrom = "8:00:00 AM";
-            string defaultTimeStringTo   = "9:00:00 AM";
-            string tempString;
+            DateTime defaultFrom = new DateTime(2000, 1, 1, 8, 0, 0);
+            DateTime defaultTo = new DateTime(2000, 1, 1, 9, 0, 0);
+            schedule = new stSchedule();
 
             fireRate = defaultFireRate;
             appEnabled = defaultAppEnabled;
@@ -231,14 +314,16 @@ namespace KSaver
             pauseAfter = defaultPauseAfter;
  
             useSchedule = defaultUseSchedule;
-            schedule.ScheduleOneFrom = DateTime.Parse(defaultTimeStringFrom);
-            schedule.ScheduleOneTo = DateTime.Parse(defaultTimeStringTo);
-            schedule.ScheduleTwoFrom = DateTime.Parse(defaultTimeStringFrom);
-            schedule.ScheduleTwoTo = DateTime.Parse(defaultTimeStringTo);
-            schedule.ScheduleThreeFrom = DateTime.Parse(defaultTimeStringFrom);
-            schedule.ScheduleThreeTo = DateTime.Parse(defaultTimeStringTo);
-            schedule.ScheduleFourFrom = DateTime.Parse(defaultTimeStringFrom);
-            schedule.ScheduleFourTo = DateTime.Parse(defaultTimeStringTo);
+            usePowerManagement = false;
+            inputMethod = KeyboardInputMethod.SendInput;
+            schedule.ScheduleOneFrom = defaultFrom;
+            schedule.ScheduleOneTo = defaultTo;
+            schedule.ScheduleTwoFrom = defaultFrom;
+            schedule.ScheduleTwoTo = defaultTo;
+            schedule.ScheduleThreeFrom = defaultFrom;
+            schedule.ScheduleThreeTo = defaultTo;
+            schedule.ScheduleFourFrom = defaultFrom;
+            schedule.ScheduleFourTo = defaultTo;
 
             schedule.ActiveSunday = defaultDayActive;
             schedule.ActiveMonday = defaultDayActive;
@@ -248,111 +333,168 @@ namespace KSaver
             schedule.ActiveFriday = defaultDayActive;
             schedule.ActiveSaturday = defaultDayActive;
 
-            Microsoft.Win32.RegistryKey KSaverKey;
-            KSaverKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("KeepAwake");
-            if (KSaverKey != null)
+            try
             {
-                fireRate = (ushort)(int)KSaverKey.GetValue("FireRate", (int)defaultFireRate);
-                pauseAfterOn = (ushort)(int)KSaverKey.GetValue("PauseAfterOn", (int)defaultPauseAfterOn);
-                pauseAfter = (ushort)(int)KSaverKey.GetValue("PauseAfter", (int)defaultPauseAfter);
-                appEnabled = (ushort)(int)KSaverKey.GetValue("AppEnabled", (int)defaultAppEnabled);
-
-                useSchedule = (ushort)(int)KSaverKey.GetValue("UseSchedule", (int)defaultUseSchedule);
-
-                schedule.UseScheduleOne = (ushort)(int)KSaverKey.GetValue("UseScheduleOne", (int)defaultUseSchedule);
-                schedule.UseScheduleTwo = (ushort)(int)KSaverKey.GetValue("UseScheduleTwo", (int)defaultUseSchedule);
-                schedule.UseScheduleThree = (ushort)(int)KSaverKey.GetValue("UseScheduleThree", (int)defaultUseSchedule);
-                schedule.UseScheduleFour = (ushort)(int)KSaverKey.GetValue("UseScheduleFour", (int)defaultUseSchedule);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleOneFrom", (string)defaultTimeStringFrom);
-                schedule.ScheduleOneFrom = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleOneTo", (string)defaultTimeStringTo);
-                schedule.ScheduleOneTo = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleTwoFrom", (string)defaultTimeStringFrom);
-                schedule.ScheduleTwoFrom = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleTwoTo", (string)defaultTimeStringTo);
-                schedule.ScheduleTwoTo = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleThreeFrom", (string)defaultTimeStringFrom);
-                schedule.ScheduleThreeFrom = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleThreeTo", (string)defaultTimeStringTo);
-                schedule.ScheduleThreeTo = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleFourFrom", (string)defaultTimeStringFrom);
-                schedule.ScheduleFourFrom = DateTime.Parse(tempString);
-
-                tempString = (string)KSaverKey.GetValue("ScheduleFourTo", (string)defaultTimeStringTo);
-                schedule.ScheduleFourTo = DateTime.Parse(tempString);
-
-                schedule.ActiveSunday = (ushort)(int)KSaverKey.GetValue("ActiveSunday", (int)defaultDayActive);
-                schedule.ActiveMonday = (ushort)(int)KSaverKey.GetValue("ActiveMonday", (int)defaultDayActive);
-                schedule.ActiveTuesday = (ushort)(int)KSaverKey.GetValue("ActiveTuesday", (int)defaultDayActive);
-                schedule.ActiveWednesday = (ushort)(int)KSaverKey.GetValue("ActiveWednesday", (int)defaultDayActive);
-                schedule.ActiveThursday = (ushort)(int)KSaverKey.GetValue("ActiveThursday", (int)defaultDayActive);
-                schedule.ActiveFriday = (ushort)(int)KSaverKey.GetValue("ActiveFriday", (int)defaultDayActive);
-                schedule.ActiveSaturday = (ushort)(int)KSaverKey.GetValue("ActiveSaturday", (int)defaultDayActive);
-
-                KSaverKey.Close();
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey("KeepAwake"))
+                {
+                    if (key == null)
+                        return;
+                    fireRate = ReadNumber(key, "FireRate", defaultFireRate, 1, 100);
+                    pauseAfterOn = ReadNumber(key, "PauseAfterOn", defaultPauseAfterOn, 0, 1);
+                    pauseAfter = ReadNumber(key, "PauseAfter", defaultPauseAfter, 1, 100);
+                    appEnabled = ReadNumber(key, "AppEnabled", defaultAppEnabled, 0, 1);
+                    useSchedule = ReadNumber(key, "UseSchedule", defaultUseSchedule, 0, 1);
+                    usePowerManagement = ReadNumber(key, "UsePowerManagement", 0, 0, 1) == 1;
+                    inputMethod = (KeyboardInputMethod)ReadNumber(key, "KeyboardInputMethod", 0, 0, 1);
+                    schedule.UseScheduleOne = ReadNumber(key, "UseScheduleOne", 0, 0, 1);
+                    schedule.UseScheduleTwo = ReadNumber(key, "UseScheduleTwo", 0, 0, 1);
+                    schedule.UseScheduleThree = ReadNumber(key, "UseScheduleThree", 0, 0, 1);
+                    schedule.UseScheduleFour = ReadNumber(key, "UseScheduleFour", 0, 0, 1);
+                    schedule.ScheduleOneFrom = ReadTime(key, "ScheduleOneFrom", defaultFrom);
+                    schedule.ScheduleOneTo = ReadTime(key, "ScheduleOneTo", defaultTo);
+                    schedule.ScheduleTwoFrom = ReadTime(key, "ScheduleTwoFrom", defaultFrom);
+                    schedule.ScheduleTwoTo = ReadTime(key, "ScheduleTwoTo", defaultTo);
+                    schedule.ScheduleThreeFrom = ReadTime(key, "ScheduleThreeFrom", defaultFrom);
+                    schedule.ScheduleThreeTo = ReadTime(key, "ScheduleThreeTo", defaultTo);
+                    schedule.ScheduleFourFrom = ReadTime(key, "ScheduleFourFrom", defaultFrom);
+                    schedule.ScheduleFourTo = ReadTime(key, "ScheduleFourTo", defaultTo);
+                    schedule.ActiveSunday = ReadNumber(key, "ActiveSunday", 1, 0, 1);
+                    schedule.ActiveMonday = ReadNumber(key, "ActiveMonday", 1, 0, 1);
+                    schedule.ActiveTuesday = ReadNumber(key, "ActiveTuesday", 1, 0, 1);
+                    schedule.ActiveWednesday = ReadNumber(key, "ActiveWednesday", 1, 0, 1);
+                    schedule.ActiveThursday = ReadNumber(key, "ActiveThursday", 1, 0, 1);
+                    schedule.ActiveFriday = ReadNumber(key, "ActiveFriday", 1, 0, 1);
+                    schedule.ActiveSaturday = ReadNumber(key, "ActiveSaturday", 1, 0, 1);
+                }
             }
+            catch (Exception ex) when (IsSettingsError(ex))
+            {
+                settingsWarning = "Some settings could not be loaded. Review the configuration. " + ex.Message;
+            }
+        }
+
+        private static bool IsSettingsError(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException;
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                WriteRegistry(AppFireRate, AppEnabled, AppPauseAfterOn, AppPauseAfter, AppUseSchedule, AppSchedule);
+            }
+            catch (Exception ex) when (IsSettingsError(ex))
+            {
+                MessageBox.Show(this, "Settings could not be saved. Current settings remain active for this session. " +
+                    ex.Message, "KeepAwake settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private ushort ReadNumber(RegistryKey key, string name, ushort fallback, int minimum, int maximum)
+        {
+            object value = key.GetValue(name);
+            if (value == null)
+                return fallback;
+            if (value is int number && number >= minimum && number <= maximum)
+                return (ushort)number;
+            settingsWarning = "Invalid saved settings were replaced with defaults. Review and apply the configuration to save them.";
+            return fallback;
+        }
+
+        private DateTime ReadTime(RegistryKey key, string name, DateTime fallback)
+        {
+            object value = key.GetValue(name);
+            if (value == null)
+                return fallback;
+            DateTime parsed;
+            string text = value as string;
+            if (text != null && (DateTime.TryParseExact(text, "HH:mm:ss", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out parsed) ||
+                DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.NoCurrentDateDefault, out parsed) ||
+                DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out parsed)))
+                return NormalizeTime(parsed);
+            settingsWarning = "Invalid saved schedule times were replaced with defaults. Review and apply the configuration to save them.";
+            return fallback;
+        }
+
+        private static DateTime NormalizeTime(DateTime time)
+        {
+            return new DateTime(2000, 1, 1).Add(time.TimeOfDay);
+        }
+
+        private static void ValidateSettings(ushort fireRate, ushort enabled, ushort pauseOn, ushort pause,
+            ushort useSchedule, stSchedule schedule)
+        {
+            if (fireRate < 1 || fireRate > 100 || pause < 1 || pause > 100)
+                throw new ArgumentException("Fire interval and pause duration must be between 1 and 100.");
+            ushort[] flags = { enabled, pauseOn, useSchedule, schedule.UseScheduleOne, schedule.UseScheduleTwo,
+                schedule.UseScheduleThree, schedule.UseScheduleFour, schedule.ActiveSunday, schedule.ActiveMonday,
+                schedule.ActiveTuesday, schedule.ActiveWednesday, schedule.ActiveThursday, schedule.ActiveFriday,
+                schedule.ActiveSaturday };
+            if (flags.Any(flag => flag > 1))
+                throw new ArgumentException("Enabled settings must be zero or one.");
+            if ((schedule.UseScheduleOne == 1 && schedule.ScheduleOneFrom.TimeOfDay == schedule.ScheduleOneTo.TimeOfDay) ||
+                (schedule.UseScheduleTwo == 1 && schedule.ScheduleTwoFrom.TimeOfDay == schedule.ScheduleTwoTo.TimeOfDay) ||
+                (schedule.UseScheduleThree == 1 && schedule.ScheduleThreeFrom.TimeOfDay == schedule.ScheduleThreeTo.TimeOfDay) ||
+                (schedule.UseScheduleFour == 1 && schedule.ScheduleFourFrom.TimeOfDay == schedule.ScheduleFourTo.TimeOfDay))
+                throw new ArgumentException("Enabled schedule windows must have different start and end times. Overnight windows belong to their starting day.");
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (settingsWarning != null)
+                MessageBox.Show(this, settingsWarning, "KeepAwake settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         /// <summary>
         /// NowInBetween
         /// </summary>
-        bool NowInBetween(DateTime dtFrom, DateTime dtTo)
+        private bool NowInBetween(DateTime dtFrom, DateTime dtTo, DateTime now)
         {
-            bool bRet = false;
-
-            DateTime dtNow = DateTime.Now;
-            TimeSpan tsNow = dtNow.TimeOfDay;
-            TimeSpan tsScheduleTo, tsScheduleFrom;
-
-            tsScheduleFrom = dtFrom.TimeOfDay;
-            tsScheduleTo = dtTo.TimeOfDay;
-
-            if (tsNow > tsScheduleFrom && tsNow < tsScheduleTo)
-            {
-                bRet = true;
-            }
-
-            return bRet;
+            TimeSpan from = dtFrom.TimeOfDay;
+            TimeSpan to = dtTo.TimeOfDay;
+            TimeSpan time = now.TimeOfDay;
+            if (from == to)
+                return false;
+            if (from < to)
+                return time >= from && time < to && IsDayActive(now.DayOfWeek);
+            return (time >= from && IsDayActive(now.DayOfWeek)) ||
+                (time < to && IsDayActive(now.AddDays(-1).DayOfWeek));
         }
 
         /// <summary>
         /// InSchedule
         /// </summary>
-        bool InSchedule()
+        bool InSchedule(DateTime now)
         {
             bool bRet = false;
 
             if (AppSchedule.UseScheduleOne == 1)
             {
-                if (true == NowInBetween(AppSchedule.ScheduleOneFrom, AppSchedule.ScheduleOneTo))
+                if (true == NowInBetween(AppSchedule.ScheduleOneFrom, AppSchedule.ScheduleOneTo, now))
                 {
                     bRet = true;
                 }
             }
             if (AppSchedule.UseScheduleTwo == 1)
             {
-                if (true == NowInBetween(AppSchedule.ScheduleTwoFrom, AppSchedule.ScheduleTwoTo))
+                if (true == NowInBetween(AppSchedule.ScheduleTwoFrom, AppSchedule.ScheduleTwoTo, now))
                 {
                     bRet = true;
                 }
             }
             if (AppSchedule.UseScheduleThree == 1)
             {
-                if (true == NowInBetween(AppSchedule.ScheduleThreeFrom, AppSchedule.ScheduleThreeTo))
+                if (true == NowInBetween(AppSchedule.ScheduleThreeFrom, AppSchedule.ScheduleThreeTo, now))
                 {
                     bRet = true;
                 }
             }
             if (AppSchedule.UseScheduleFour == 1)
             {
-                if (true == NowInBetween(AppSchedule.ScheduleFourFrom, AppSchedule.ScheduleFourTo))
+                if (true == NowInBetween(AppSchedule.ScheduleFourFrom, AppSchedule.ScheduleFourTo, now))
                 {
                     bRet = true;
                 }
@@ -364,9 +506,9 @@ namespace KSaver
         /// <summary>
         /// IsDayActive
         /// </summary>
-        bool IsDayActive()
+        bool IsDayActive(DayOfWeek day)
         {
-            switch (DateTime.Now.DayOfWeek)
+            switch (day)
             {
                 case DayOfWeek.Sunday:
                     return AppSchedule.ActiveSunday == 1;
@@ -390,29 +532,52 @@ namespace KSaver
         /// <summary>
         /// Fire
         /// </summary>
-        void Fire(byte vkey, byte scancode)
+        protected virtual void Fire(byte vkey, byte scancode)
         {
-            bool bFire = false;
-            if (AppUseSchedule == 1)
+            if (!shuttingDown && IsActivelyKeepingAwake())
             {
-                if (IsDayActive() && InSchedule())
+                if (inputMethod == KeyboardInputMethod.KeybdEvent)
                 {
-                    bFire = true;
+                    SendLegacyKeyboardEvent(vkey, scancode, 0);
+                    SendLegacyKeyboardEvent(vkey, scancode, KEYEVENTF_KEYUP);
+                    FlashTrayIcon();
+                    return;
                 }
-            }
-            else
-            {
-                bFire = true;
-            }
-
-            if (bFire)
-            {
-                keybd_event(vkey, scancode, KEYEVENTF_EXTENDEDKEY | 0, 0);
-                keybd_event(vkey, scancode, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
-
+                Input[] inputs = CreateKeyboardInputs(vkey, scancode);
+                uint inserted = SendKeyboardInputs(inputs);
+                if (inserted != inputs.Length)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    uint released = inserted == 1 ? SendKeyboardInputs(new[] { inputs[1] }) : 0;
+                    System.Diagnostics.Trace.TraceWarning(
+                        "SendInput inserted {0} of {1} F24 events (Win32 error {2}); recovery key-up inserted {3} events.",
+                        inserted, inputs.Length, error, released);
+                    return;
+                }
                 FlashTrayIcon();
             }
-            
+        }
+
+        private static Input[] CreateKeyboardInputs(byte virtualKey, byte scanCode)
+        {
+            Input down = new Input
+            {
+                Type = 1,
+                Data = new InputUnion { Keyboard = new KeyboardInput { VirtualKey = virtualKey, ScanCode = scanCode } }
+            };
+            Input up = down;
+            up.Data.Keyboard.Flags = KEYEVENTF_KEYUP;
+            return new[] { down, up };
+        }
+
+        protected virtual uint SendKeyboardInputs(Input[] inputs)
+        {
+            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input)));
+        }
+
+        protected virtual void SendLegacyKeyboardEvent(byte virtualKey, byte scanCode, uint flags)
+        {
+            keybd_event(virtualKey, scanCode, flags, UIntPtr.Zero);
         }
 
         /// <summary>
@@ -420,8 +585,10 @@ namespace KSaver
         /// </summary>
         private void KeyStrokeTimer_Tick(object sender, EventArgs e)
         {
-            UpdateTrayIcon();
-            Fire(VK_F24, 0);
+            bool previouslyActive = wasActive;
+            RefreshActivity();
+            if (previouslyActive && wasActive)
+                Fire(VK_F24, 0);
         }
 
         /// <summary>
@@ -429,7 +596,51 @@ namespace KSaver
         /// </summary>
         private void IconRefreshTimer_Tick(object sender, EventArgs e)
         {
+            RefreshActivity();
+        }
+
+        private void RefreshActivity()
+        {
+            if (shuttingDown)
+                return;
+            if (pauseDeadlineUtc.HasValue && DateTime.UtcNow >= pauseDeadlineUtc.Value)
+            {
+                SetEnabled(false);
+                return;
+            }
+            bool active = IsActivelyKeepingAwake();
+            UpdatePowerRequest(active);
+            if (active != wasActive)
+            {
+                wasActive = active;
+                if (active)
+                    Fire(VK_F24, 0);
+            }
             UpdateTrayIcon();
+        }
+
+        private void UpdatePowerRequest(bool active)
+        {
+            bool requested = usePowerManagement && active;
+            if (requested == powerRequestActive)
+            {
+                if (!requested)
+                    KTrayNotifier.Text = "Keep Awake!";
+                return;
+            }
+            if (SetPowerExecutionState(requested ? Continuous | SystemRequired | DisplayRequired : Continuous) == 0)
+            {
+                settingsWarning = "Windows rejected the power request. Sleep prevention may be unavailable.";
+                KTrayNotifier.Text = "KeepAwake: power request failed";
+                return;
+            }
+            powerRequestActive = requested;
+            KTrayNotifier.Text = "Keep Awake!";
+        }
+
+        protected virtual uint SetPowerExecutionState(uint flags)
+        {
+            return SetThreadExecutionState(flags);
         }
 
         /// <summary>
@@ -449,7 +660,7 @@ namespace KSaver
                 return true;
             }
 
-            return IsDayActive() && InSchedule();
+            return InSchedule(DateTime.Now);
         }
 
         /// <summary>
@@ -459,12 +670,12 @@ namespace KSaver
         /// </summary>
         private void UpdateTrayIcon()
         {
-            if (KTrayNotifier == null)
-            {
+            if (shuttingDown || KTrayNotifier == null)
                 return;
-            }
-
-            KTrayNotifier.Icon = IsActivelyKeepingAwake() ? colorIcon : grayIcon;
+            Icon icon = flashTimer.Enabled && flashStep % 2 == 0 ? blackIcon :
+                (IsActivelyKeepingAwake() ? colorIcon : grayIcon);
+            if (KTrayNotifier.Icon != icon)
+                KTrayNotifier.Icon = icon;
         }
 
         /// <summary>
@@ -500,8 +711,17 @@ namespace KSaver
         /// </summary>
         private void PauseAfterTimer_Tick(object sender, EventArgs e)
         {
-            AppEnabled = 0;
+            if (pauseDeadlineUtc.HasValue && DateTime.UtcNow >= pauseDeadlineUtc.Value)
+                SetEnabled(false);
+        }
+
+        private void SetEnabled(bool enabled)
+        {
+            AppEnabled = enabled ? (ushort)1 : (ushort)0;
+            pauseDeadlineUtc = null;
             Initialize();
+            EnabledStateChanged?.Invoke(this, EventArgs.Empty);
+            SaveSettings();
         }
 
         /// <summary>
@@ -526,9 +746,11 @@ namespace KSaver
         /// </summary>
         private void ntConfigure_Click(object sender, EventArgs e)
         {
-            KeepAwakeConfigurationForm Frm = new KeepAwakeConfigurationForm();
-            Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule);
-            Frm.ShowDialog();
+            using (KeepAwakeConfigurationForm Frm = new KeepAwakeConfigurationForm())
+            {
+                Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule, usePowerManagement, inputMethod);
+                Frm.ShowDialog(this);
+            }
         }
 
         /// <summary>
@@ -536,20 +758,18 @@ namespace KSaver
         /// </summary>
         private void ntAbout_Click(object sender, EventArgs e)
         {
-            KeepAwakeAbout Frm = new KeepAwakeAbout();
-            Frm.ShowDialog();
+            using (KeepAwakeAbout Frm = new KeepAwakeAbout())
+                Frm.ShowDialog(this);
         }
 
         private void ntStop_Click(object sender, EventArgs e)
         {
-            AppEnabled = 0;
-            Initialize();
+            SetEnabled(false);
         }
 
         private void ntStart_Click(object sender, EventArgs e)
         {
-            AppEnabled = 1;
-            Initialize();
+            SetEnabled(true);
         }
 
         private void KTrayNotifier_MouseDoubleClick(object sender, MouseEventArgs e)
@@ -559,37 +779,31 @@ namespace KSaver
 
         private void FlashTrayIcon()
         {
-            Task.Run(() =>
-            {
-                NotifyIcon trayIcon = KTrayNotifier; // Assuming KTrayNotifier is a NotifyIcon
-                Icon invertedIcon = SetIconToBlack(colorIcon);
-                for (int i = 0; i < 2; i++)
-                {
-                    trayIcon.Icon = invertedIcon;
-                    Thread.Sleep(100);
-                    trayIcon.Icon = IsActivelyKeepingAwake() ? colorIcon : grayIcon;
-                    Thread.Sleep(100);
-                }
-            });
+            NotifyIcon trayIcon = KTrayNotifier; // Assuming KTrayNotifier is a NotifyIcon
+            if (shuttingDown || trayIcon == null || flashTimer.Enabled)
+                return;
+            flashStep = 0;
+            flashTimer.Start();
+            UpdateTrayIcon();
         }
         /// <summary>
 
         private Icon InvertIconColors(Icon originalIcon)
         {
-            Bitmap originalBitmap = originalIcon.ToBitmap();
-            Bitmap invertedBitmap = new Bitmap(originalBitmap.Width, originalBitmap.Height);
-
-            for (int x = 0; x < originalBitmap.Width; x++)
+            using (Bitmap originalBitmap = originalIcon.ToBitmap())
+            using (Bitmap invertedBitmap = new Bitmap(originalBitmap.Width, originalBitmap.Height))
             {
-                for (int y = 0; y < originalBitmap.Height; y++)
+                for (int x = 0; x < originalBitmap.Width; x++)
                 {
-                    Color originalColor = originalBitmap.GetPixel(x, y);
-                    Color invertedColor = Color.FromArgb(originalColor.A, 255 - originalColor.R, 255 - originalColor.G, 255 - originalColor.B);
-                    invertedBitmap.SetPixel(x, y, invertedColor);
+                    for (int y = 0; y < originalBitmap.Height; y++)
+                    {
+                        Color originalColor = originalBitmap.GetPixel(x, y);
+                        Color invertedColor = Color.FromArgb(originalColor.A, 255 - originalColor.R, 255 - originalColor.G, 255 - originalColor.B);
+                        invertedBitmap.SetPixel(x, y, invertedColor);
+                    }
                 }
+                return CloneBitmapIcon(invertedBitmap);
             }
-
-            return Icon.FromHandle(invertedBitmap.GetHicon());
         }
 
         /// <summary>
@@ -597,16 +811,45 @@ namespace KSaver
         /// </summary>
         private Icon SetIconToBlack(Icon originalIcon)
         {
-            Bitmap originalBitmap = originalIcon.ToBitmap();
-            Bitmap blackBitmap = new Bitmap(originalBitmap.Width, originalBitmap.Height);
-
-            using (Graphics g = Graphics.FromImage(blackBitmap))
+            using (Bitmap blackBitmap = new Bitmap(originalIcon.Width, originalIcon.Height))
             {
-                g.Clear(Color.Black);
+                using (Graphics g = Graphics.FromImage(blackBitmap))
+                    g.Clear(Color.Black);
+                return CloneBitmapIcon(blackBitmap);
             }
-
-            return Icon.FromHandle(blackBitmap.GetHicon());
         }
 
+        private static Icon CloneBitmapIcon(Bitmap bitmap)
+        {
+            IntPtr handle = bitmap.GetHicon();
+            try
+            {
+                using (Icon icon = Icon.FromHandle(handle))
+                    return (Icon)icon.Clone();
+            }
+            finally
+            {
+                DestroyIcon(handle);
+            }
+        }
+
+        private void FlashTimer_Tick(object sender, EventArgs e)
+        {
+            if (shuttingDown)
+                return;
+            if (++flashStep >= 4)
+                flashTimer.Stop();
+            UpdateTrayIcon();
+        }
+
+        private void MainForm_Disposed(object sender, EventArgs e)
+        {
+            shuttingDown = true;
+            if (powerRequestActive)
+                SetPowerExecutionState(Continuous);
+            colorIcon?.Dispose();
+            grayIcon?.Dispose();
+            blackIcon?.Dispose();
+        }
     }
 }

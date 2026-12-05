@@ -14,6 +14,10 @@ namespace KSaver
         public KeepAwakeAbout()
         {
             InitializeComponent();
+            var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(KeepAwakeAbout).Assembly.Location);
+            label3.Text = version.ProductName + " Version " + version.ProductVersion;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
         }
 
         private void AboutOK_Click(object sender, EventArgs e)

@@ -21,6 +21,8 @@ namespace KSaver
         ushort cfgPauseAfter = 7;
 
         ushort cfgUseSchedule = 0;
+        bool cfgUsePowerManagement;
+        KeyboardInputMethod cfgInputMethod;
         stSchedule cfgSchedule;
 
         KeepAwakeMainForm cfgParent;
@@ -31,6 +33,22 @@ namespace KSaver
         public KeepAwakeConfigurationForm()
         {
             InitializeComponent();
+            MinutesToFire.Minimum = 1;
+            MinutesToFire.Maximum = 100;
+            HoursToClose.Minimum = 1;
+            HoursToClose.Maximum = 100;
+            if (components == null)
+                components = new Container();
+            ToolTip help = new ToolTip(components);
+            help.SetToolTip(InputMethod, "Choose one API for each F24 press/release pair. SendInput is recommended; keybd_event is the legacy option. Changes take effect with Apply or OK.");
+            help.SetToolTip(UsePowerManagement, "Keep the system and display awake while active. Follows the schedule and automatic pause. Uncheck to use F24 keystrokes only. Changes take effect with Apply or OK.");
+            help.SetToolTip(UseSchedule, "Windows include the start and exclude the end. Overnight windows belong to their starting day.");
+            help.SetToolTip(PauseAfter, "Applying unchanged pause settings preserves the current deadline. Changing the duration restarts it.");
+            Disposed += (sender, e) =>
+            {
+                if (cfgParent != null)
+                    cfgParent.EnabledStateChanged -= ParentEnabledStateChanged;
+            };
         }
 
         /// <summary>
@@ -61,6 +79,8 @@ namespace KSaver
                 HoursToClose.Enabled = true;
             }
 
+            InputMethod.SelectedIndex = (int)cfgInputMethod;
+            UsePowerManagement.Checked = cfgUsePowerManagement;
             UseSchedule.Checked = cfgUseSchedule == 1 ? true : false;
             ScheduleOneOn.Checked = cfgSchedule.UseScheduleOne == 1 ? true : false;
             ScheduleTwoOn.Checked = cfgSchedule.UseScheduleTwo == 1 ? true : false; 
@@ -88,7 +108,7 @@ namespace KSaver
         /// <summary>
         /// SetValues
         /// </summary>
-        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule)
+        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod)
         {
             cfgFireRate = fireRate;
             cfgPauseAfterOn = pauseAfterOn;
@@ -96,7 +116,12 @@ namespace KSaver
             cfgAppEnabled = appEnabled;
             cfgUseSchedule = useSchedule;
             cfgSchedule = schedule;
+            cfgUsePowerManagement = powerManagementEnabled;
+            cfgInputMethod = keyboardMethod;
+            if (cfgParent != null)
+                cfgParent.EnabledStateChanged -= ParentEnabledStateChanged;
             cfgParent = rParent;
+            cfgParent.EnabledStateChanged += ParentEnabledStateChanged;
 
             Initialize();
         }
@@ -104,7 +129,7 @@ namespace KSaver
         /// <summary>
         /// Apply
         /// </summary>
-        private void Apply()
+        private bool Apply()
         {
             cfgFireRate = (ushort)MinutesToFire.Value;
             cfgPauseAfter = (ushort)HoursToClose.Value;
@@ -113,6 +138,8 @@ namespace KSaver
             cfgPauseAfterOn = PauseAfter.Checked == true ? (ushort)1 : (ushort)0;
 
             cfgUseSchedule = UseSchedule.Checked == true ? (ushort)1 : (ushort)0;
+            cfgUsePowerManagement = UsePowerManagement.Checked;
+            cfgInputMethod = (KeyboardInputMethod)InputMethod.SelectedIndex;
 
             cfgSchedule.UseScheduleOne = ScheduleOneOn.Checked == true ? (ushort)1 : (ushort)0;
             cfgSchedule.UseScheduleTwo = ScheduleTwoOn.Checked == true ? (ushort)1 : (ushort)0;
@@ -136,7 +163,16 @@ namespace KSaver
             cfgSchedule.ActiveFriday = DayActiveFriday.Checked == true ? (ushort)1 : (ushort)0;
             cfgSchedule.ActiveSaturday = DayActiveSaturday.Checked == true ? (ushort)1 : (ushort)0;
 
-            cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule);
+            try
+            {
+                cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule, cfgUsePowerManagement, cfgInputMethod);
+                return true;
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(this, ex.Message, "Invalid configuration", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
         }
 
         /// <summary>
@@ -144,8 +180,8 @@ namespace KSaver
         /// </summary>
         private void OKConfig_Click(object sender, EventArgs e)
         {
-            Apply();
-            this.Close();
+            if (Apply())
+                this.Close();
         }
 
         /// <summary>
@@ -169,6 +205,12 @@ namespace KSaver
             {
                 HoursToClose.Enabled = false;
             }
+        }
+
+        private void ParentEnabledStateChanged(object sender, EventArgs e)
+        {
+            cfgAppEnabled = cfgParent.IsEnabled ? (ushort)1 : (ushort)0;
+            AppIsEnabled.Checked = cfgParent.IsEnabled;
         }
 
         /// <summary>
