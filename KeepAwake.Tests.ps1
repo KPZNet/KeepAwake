@@ -79,6 +79,7 @@ $flags = [Reflection.BindingFlags]'Instance,Static,NonPublic,Public'
 $inputMethodType = $assembly.GetType('KSaver.KeyboardInputMethod')
 $sendInputMethod = [Enum]::ToObject($inputMethodType, 0)
 $legacyMethod = [Enum]::ToObject($inputMethodType, 1)
+$noneMethod = [Enum]::ToObject($inputMethodType, 2)
 $main = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
 [GC]::SuppressFinalize($main)
 $script:checks = 0
@@ -260,14 +261,14 @@ try {
     }
     $key.SetValue('UsePowerManagement', '1', [Microsoft.Win32.RegistryValueKind]::String)
     Assert ((Invoke-Main 'ReadNumber' @($key, 'UsePowerManagement', [uint16]0, 0, 1)) -eq 0) 'Wrong-kind power preference must default off'
-    Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 1)) -eq 0) 'Missing input method must default to SendInput'
-    foreach ($value in @(0, 1, 2, -1)) {
+    Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 2)) -eq 0) 'Missing input method must default to SendInput'
+    foreach ($value in @(0, 1, 2, 3, -1)) {
         $key.SetValue('KeyboardInputMethod', $value, [Microsoft.Win32.RegistryValueKind]::DWord)
-        $expected = if ($value -eq 1) { 1 } else { 0 }
-        Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 1)) -eq $expected) 'Only supported saved input methods must load'
+        $expected = if ($value -ge 0 -and $value -le 2) { $value } else { 0 }
+        Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 2)) -eq $expected) 'Only supported saved input methods must load'
     }
     $key.SetValue('KeyboardInputMethod', '1', [Microsoft.Win32.RegistryValueKind]::String)
-    Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 1)) -eq 0) 'Wrong-kind input method must default to SendInput'
+    Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 2)) -eq 0) 'Wrong-kind input method must default to SendInput'
     foreach ($culture in @('en-US', 'en-GB', 'de-DE', 'ja-JP')) {
         [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($culture)
         $key.SetValue('Time', '22:31:42', [Microsoft.Win32.RegistryValueKind]::String)
@@ -464,6 +465,13 @@ try {
     $type.GetField('usePowerManagement', $flags).SetValue($powerMain, $false)
     $refresh.Invoke($powerMain, @())
     Assert (-not $pauseTimer.Enabled -and -not $scheduleTimer.Enabled) 'Cancelling a failed acquisition must cancel pending retry and leave no polling timer'
+    $schedule.UseScheduleOne = 0
+    $schedule.UseScheduleTwo = 0
+    $schedule.UseScheduleThree = 0
+    $schedule.UseScheduleFour = 0
+    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod))
+    Assert ($type.GetField('inputMethod', $flags).GetValue($powerMain) -eq $noneMethod) 'UpdateValues must accept and retain the None input method'
+    Assert (-not $fireTimer.Enabled) 'None must leave the keyboard heartbeat timer stopped'
     Invoke-Main 'FlashTrayIcon'
     Assert $flashTimer.Enabled 'Flash timer must start'
     Assert ($notifier.Icon -eq $black) 'Flash must use cached black icon'
@@ -531,6 +539,11 @@ try {
     $type.GetField('shuttingDown', $flags).SetValue($keyboardMain, $true)
     $fire.Invoke($keyboardMain, @([byte]0x87, [byte]0))
     Assert ($keyboardMain.LegacyCalls -eq 2) 'Shutdown must not submit legacy input'
+    $type.GetField('shuttingDown', $flags).SetValue($keyboardMain, $false)
+    $type.GetField('inputMethod', $flags).SetValue($keyboardMain, $noneMethod)
+    $fire.Invoke($keyboardMain, @([byte]0x87, [byte]0))
+    Assert ($keyboardMain.Calls -eq 5 -and $keyboardMain.LegacyCalls -eq 2) 'None must not invoke SendInput or keybd_event'
+    Assert (-not $flashTimer.Enabled) 'None must not flash because no heartbeat action occurred'
     Set-Field 'shuttingDown' $true
     Invoke-Main 'FlashTrayIcon'
     Assert (-not $flashTimer.Enabled) 'Shutdown must prevent new animations'
@@ -570,7 +583,7 @@ try {
     $inputSelector = $inputSelectorField.GetValue($config)
     Assert ($inputSelector.SelectedIndex -eq 0) 'Input method must default to SendInput'
     Assert ($inputSelector.DropDownStyle -eq [Windows.Forms.ComboBoxStyle]::DropDownList) 'Input method must be restricted to supported choices'
-    Assert ($inputSelector.Items.Count -eq 2 -and $inputSelector.Items[0] -eq 'SendInput' -and $inputSelector.Items[1] -eq 'keybd_event') 'Input method must offer exactly the two requested APIs'
+    Assert ($inputSelector.Items.Count -eq 3 -and $inputSelector.Items[0] -eq 'SendInput' -and $inputSelector.Items[1] -eq 'keybd_event' -and $inputSelector.Items[2] -eq 'None') 'Input method must offer SendInput, keybd_event, and None'
     Assert ($inputSelector.Parent.ClientRectangle.Contains($inputSelector.Bounds)) 'Input-method selector must fit in the settings group'
     Assert ($configType.GetField('MinutesToFire', $flags).GetValue($config).Minimum -eq 1) 'Minute minimum must be positive'
     Assert ($configType.GetField('HoursToClose', $flags).GetValue($config).Minimum -eq 1) 'Hour minimum must be positive'
@@ -586,6 +599,8 @@ try {
     $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $true, $legacyMethod)
     Assert ($inputSelector.SelectedIndex -eq 1) 'Saved legacy method must select keybd_event'
     Assert $powerCheckbox.Checked 'Saved true preference must initialize checkbox checked'
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $noneMethod)
+    Assert ($inputSelector.SelectedIndex -eq 2) 'Saved None method must select None'
     $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $sendInputMethod)
     Assert ($inputSelector.SelectedIndex -eq 0) 'Saved modern method must select SendInput'
     Assert (-not $powerCheckbox.Checked) 'Saved false preference must initialize checkbox unchecked'

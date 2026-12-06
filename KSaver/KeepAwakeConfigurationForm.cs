@@ -40,8 +40,8 @@ namespace KSaver
             if (components == null)
                 components = new Container();
             ToolTip help = new ToolTip(components);
-            help.SetToolTip(InputMethod, "Choose one API for each F24 press/release pair. SendInput is recommended; keybd_event is the legacy option. Changes take effect with Apply or OK.");
-            help.SetToolTip(UsePowerManagement, "Keep the system and display awake while active. Follows the schedule and automatic pause. Uncheck to use F24 keystrokes only. Changes take effect with Apply or OK.");
+            help.SetToolTip(InputMethod, "Choose the action for each heartbeat. SendInput is recommended; keybd_event is the legacy option; None disables synthetic keyboard input. Changes take effect with Apply or OK.");
+            help.SetToolTip(UsePowerManagement, "Keep the system and display awake while active. Follows the schedule and automatic pause, independently of the keyboard input selection. If unchecked and keyboard input is None, no keep-awake action is performed. Changes take effect with Apply or OK.");
             help.SetToolTip(UseSchedule, "Windows include the start and exclude the end. Overnight windows belong to their starting day.");
             help.SetToolTip(PauseAfter, "Applying unchanged pause settings preserves the current deadline. Changing the duration restarts it.");
             Disposed += (sender, e) =>

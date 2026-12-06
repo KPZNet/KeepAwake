@@ -47,7 +47,8 @@ namespace KSaver
     public enum KeyboardInputMethod
     {
         SendInput = 0,
-        KeybdEvent = 1
+        KeybdEvent = 1,
+        None = 2
     }
 
     /// <summary>
@@ -225,8 +226,8 @@ namespace KSaver
         /// </summary>       
         public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod)
         {
-            if (keyboardMethod != KeyboardInputMethod.SendInput && keyboardMethod != KeyboardInputMethod.KeybdEvent)
-                throw new ArgumentException("Choose SendInput or keybd_event for keyboard input.");
+            if (keyboardMethod != KeyboardInputMethod.SendInput && keyboardMethod != KeyboardInputMethod.KeybdEvent && keyboardMethod != KeyboardInputMethod.None)
+                throw new ArgumentException("Choose SendInput, keybd_event, or None for keyboard input.");
             ValidateSettings(fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, schedule);
             schedule.ScheduleOneFrom = NormalizeTime(schedule.ScheduleOneFrom);
             schedule.ScheduleOneTo = NormalizeTime(schedule.ScheduleOneTo);
@@ -347,7 +348,7 @@ namespace KSaver
                     appEnabled = ReadNumber(key, "AppEnabled", defaultAppEnabled, 0, 1);
                     useSchedule = ReadNumber(key, "UseSchedule", defaultUseSchedule, 0, 1);
                     usePowerManagement = ReadNumber(key, "UsePowerManagement", 0, 0, 1) == 1;
-                    inputMethod = (KeyboardInputMethod)ReadNumber(key, "KeyboardInputMethod", 0, 0, 1);
+                    inputMethod = (KeyboardInputMethod)ReadNumber(key, "KeyboardInputMethod", 0, 0, 2);
                     schedule.UseScheduleOne = ReadNumber(key, "UseScheduleOne", 0, 0, 1);
                     schedule.UseScheduleTwo = ReadNumber(key, "UseScheduleTwo", 0, 0, 1);
                     schedule.UseScheduleThree = ReadNumber(key, "UseScheduleThree", 0, 0, 1);
@@ -653,6 +654,8 @@ namespace KSaver
         {
             if (!shuttingDown && IsActivelyKeepingAwake())
             {
+                if (inputMethod == KeyboardInputMethod.None)
+                    return;
                 if (inputMethod == KeyboardInputMethod.KeybdEvent)
                 {
                     SendLegacyKeyboardEvent(vkey, scancode, 0);
@@ -728,7 +731,7 @@ namespace KSaver
                 return;
             }
             bool active = IsActivelyKeepingAwake();
-            KeyStrokeTimer.Enabled = active;
+            KeyStrokeTimer.Enabled = active && inputMethod != KeyboardInputMethod.None;
             UpdatePowerRequest(active);
             if (active != wasActive)
             {

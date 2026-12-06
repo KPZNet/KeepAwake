@@ -111,7 +111,7 @@
             this.InputMethodLabel.Name = "InputMethodLabel";
             this.InputMethodLabel.Text = "Keyboard input";
             this.InputMethod.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.InputMethod.Items.AddRange(new object[] { "SendInput", "keybd_event" });
+            this.InputMethod.Items.AddRange(new object[] { "SendInput", "keybd_event", "None" });
             this.InputMethod.SelectedIndex = 0;
             this.InputMethod.Location = new System.Drawing.Point(200, 216);
             this.InputMethod.Name = "InputMethod";
