@@ -304,7 +304,8 @@ $start = New-Object System.Windows.Forms.ToolStripMenuItem
 $stop = New-Object System.Windows.Forms.ToolStripMenuItem
 $original = [Drawing.SystemIcons]::Application.Clone()
 $gray = Invoke-Main 'ConvertIconToGrayscale' @($original)
-$black = Invoke-Main 'SetIconToBlack' @($original)
+$invColor = Invoke-Main 'InvertIconColors' @($original)
+$invGray = Invoke-Main 'InvertIconColors' @($gray)
 try {
     Set-Field 'KTrayNotifier' $notifier
     Set-Field 'KeyStrokeTimer' $fireTimer
@@ -315,7 +316,8 @@ try {
     Set-Field 'ntStop' $stop
     Set-Field 'colorIcon' $original
     Set-Field 'grayIcon' $gray
-    Set-Field 'blackIcon' $black
+    Set-Field 'invertedColorIcon' $invColor
+    Set-Field 'invertedGrayIcon' $invGray
     Set-Field 'AppEnabled' ([uint16]1)
     Set-Field 'AppUseSchedule' ([uint16]1)
     Set-Field 'AppFireRate' ([uint16]3)
@@ -338,6 +340,7 @@ try {
     $powerMain.Zone = [TimeZoneInfo]::Utc
     foreach ($entry in @{
         KTrayNotifier = $notifier; flashTimer = $flashTimer; colorIcon = $original; grayIcon = $gray;
+        invertedColorIcon = $invColor; invertedGrayIcon = $invGray;
         KeyStrokeTimer = $fireTimer; IconRefreshTimer = $scheduleTimer; PauseAfterTimer = $pauseTimer;
         ntStart = $start; ntStop = $stop; AppFireRate = [uint16]3;
         AppEnabled = [uint16]1; AppUseSchedule = [uint16]0
@@ -474,7 +477,7 @@ try {
     Assert (-not $fireTimer.Enabled) 'None must leave the keyboard heartbeat timer stopped'
     Invoke-Main 'FlashTrayIcon'
     Assert $flashTimer.Enabled 'Flash timer must start'
-    Assert ($notifier.Icon -eq $black) 'Flash must use cached black icon'
+    Assert ($notifier.Icon -eq $invGray) 'Flash must use cached inverted icon'
     Invoke-Main 'FlashTimer_Tick' @($null, [EventArgs]::Empty)
     Invoke-Main 'FlashTrayIcon'
     Assert ((Get-Field 'flashStep') -eq 1) 'Overlapping flashes must be coalesced'
@@ -485,7 +488,8 @@ try {
     [GC]::SuppressFinalize($keyboardMain)
     foreach ($entry in @{
         KTrayNotifier = $notifier; flashTimer = $flashTimer; colorIcon = $original; grayIcon = $gray;
-        blackIcon = $black; AppEnabled = [uint16]1; AppUseSchedule = [uint16]0
+        invertedColorIcon = $invColor; invertedGrayIcon = $invGray;
+        AppEnabled = [uint16]1; AppUseSchedule = [uint16]0
     }.GetEnumerator()) {
         $type.GetField($entry.Key, $flags).SetValue($keyboardMain, $entry.Value)
     }
@@ -551,7 +555,7 @@ try {
     $userBefore = [KeepAwakeResourceProbe]::GetGuiResources($process.Handle, 1)
     $gdiBefore = [KeepAwakeResourceProbe]::GetGuiResources($process.Handle, 0)
     for ($i = 0; $i -lt 200; $i++) {
-        foreach ($method in @('SetIconToBlack', 'ConvertIconToGrayscale', 'InvertIconColors')) {
+        foreach ($method in @('AddPowerBolt', 'ConvertIconToGrayscale', 'InvertIconColors')) {
             $icon = Invoke-Main $method @($original)
             $icon.Dispose()
         }
@@ -570,7 +574,8 @@ try {
     $notifier.Dispose()
     $original.Dispose()
     $gray.Dispose()
-    $black.Dispose()
+    $invColor.Dispose()
+    $invGray.Dispose()
     $start.Dispose()
     $stop.Dispose()
 }

@@ -148,7 +148,20 @@ namespace KSaver
         /// </summary>
         private System.Windows.Forms.Timer IconRefreshTimer;
         private System.Windows.Forms.Timer flashTimer;
-        private Icon blackIcon;
+        /// <summary>
+        /// Color and grayscale tray icons with a yellow lightning bolt overlay,
+        /// shown when the power-management feature is selected.
+        /// </summary>
+        private Icon colorPowerIcon;
+        private Icon grayPowerIcon;
+        /// <summary>
+        /// Color-inverted copies of the state icons, shown during the
+        /// double-click tray-icon flash.
+        /// </summary>
+        private Icon invertedColorIcon;
+        private Icon invertedGrayIcon;
+        private Icon invertedColorPowerIcon;
+        private Icon invertedGrayPowerIcon;
         private int flashStep;
         private volatile bool shuttingDown;
         private bool systemEventsSubscribed;
@@ -186,7 +199,12 @@ namespace KSaver
             // Cache the original color icon from the designer-loaded tray icon.
             colorIcon = (Icon)KTrayNotifier.Icon.Clone();
             grayIcon = ConvertIconToGrayscale(colorIcon);
-            blackIcon = SetIconToBlack(colorIcon);
+            colorPowerIcon = AddPowerBolt(colorIcon);
+            grayPowerIcon = AddPowerBolt(grayIcon);
+            invertedColorIcon = InvertIconColors(colorIcon);
+            invertedGrayIcon = InvertIconColors(grayIcon);
+            invertedColorPowerIcon = InvertIconColors(colorPowerIcon);
+            invertedGrayPowerIcon = InvertIconColors(grayPowerIcon);
             flashTimer = new System.Windows.Forms.Timer(this.components) { Interval = 100 };
             flashTimer.Tick += FlashTimer_Tick;
             Disposed += MainForm_Disposed;
@@ -819,10 +837,55 @@ namespace KSaver
         {
             if (shuttingDown || KTrayNotifier == null)
                 return;
-            Icon icon = flashTimer.Enabled && flashStep % 2 == 0 ? blackIcon :
-                (IsActivelyKeepingAwake() ? colorIcon : grayIcon);
+            bool active = IsActivelyKeepingAwake();
+            bool flashOn = flashTimer.Enabled && flashStep % 2 == 0;
+            Icon icon;
+            if (usePowerManagement)
+                icon = flashOn
+                    ? (active ? invertedColorPowerIcon ?? invertedColorIcon ?? colorPowerIcon ?? colorIcon
+                              : invertedGrayPowerIcon ?? invertedGrayIcon ?? grayPowerIcon ?? grayIcon)
+                    : (active ? colorPowerIcon ?? colorIcon : grayPowerIcon ?? grayIcon);
+            else
+                icon = flashOn
+                    ? (active ? invertedColorIcon ?? colorIcon : invertedGrayIcon ?? grayIcon)
+                    : (active ? colorIcon : grayIcon);
             if (KTrayNotifier.Icon != icon)
                 KTrayNotifier.Icon = icon;
+        }
+
+        /// <summary>
+        /// Returns a copy of the icon with a small yellow lightning bolt drawn
+        /// in the upper-left corner, indicating power management is selected.
+        /// </summary>
+        private static Icon AddPowerBolt(Icon originalIcon)
+        {
+            using (Bitmap originalBitmap = originalIcon.ToBitmap())
+            using (Bitmap boltBitmap = new Bitmap(originalBitmap.Width, originalBitmap.Height, PixelFormat.Format32bppArgb))
+            using (Graphics graphics = Graphics.FromImage(boltBitmap))
+            {
+                graphics.Clear(Color.Transparent);
+                graphics.DrawImage(originalBitmap, 0, 0, originalBitmap.Width, originalBitmap.Height);
+                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+                float size = Math.Max(8f, Math.Min(originalBitmap.Width, originalBitmap.Height) * 0.5f);
+                PointF[] bolt =
+                {
+                    new PointF(0.60f * size, 0.00f),
+                    new PointF(0.10f * size, 0.58f * size),
+                    new PointF(0.42f * size, 0.58f * size),
+                    new PointF(0.28f * size, 1.00f * size),
+                    new PointF(0.88f * size, 0.40f * size),
+                    new PointF(0.56f * size, 0.40f * size),
+                    new PointF(0.78f * size, 0.00f)
+                };
+                using (Brush fill = new SolidBrush(Color.Yellow))
+                using (Pen outline = new Pen(Color.FromArgb(160, 90, 0), Math.Max(1f, size / 12f)) { LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
+                {
+                    graphics.FillPolygon(fill, bolt);
+                    graphics.DrawPolygon(outline, bolt);
+                }
+                return CloneBitmapIcon(boltBitmap);
+            }
         }
 
         /// <summary>
@@ -934,7 +997,9 @@ namespace KSaver
             UpdateTrayIcon();
         }
         /// <summary>
-
+        /// Returns a copy of the icon with each pixel's RGB channels inverted,
+        /// preserving transparency. Used for the flash animation.
+        /// </summary>
         private Icon InvertIconColors(Icon originalIcon)
         {
             using (Bitmap originalBitmap = originalIcon.ToBitmap())
@@ -950,19 +1015,6 @@ namespace KSaver
                     }
                 }
                 return CloneBitmapIcon(invertedBitmap);
-            }
-        }
-
-        /// <summary>
-        /// Sets the icon to a completely black color.
-        /// </summary>
-        private Icon SetIconToBlack(Icon originalIcon)
-        {
-            using (Bitmap blackBitmap = new Bitmap(originalIcon.Width, originalIcon.Height))
-            {
-                using (Graphics g = Graphics.FromImage(blackBitmap))
-                    g.Clear(Color.Black);
-                return CloneBitmapIcon(blackBitmap);
             }
         }
 
@@ -1065,7 +1117,12 @@ namespace KSaver
                 SetPowerExecutionState(Continuous);
             colorIcon?.Dispose();
             grayIcon?.Dispose();
-            blackIcon?.Dispose();
+            colorPowerIcon?.Dispose();
+            grayPowerIcon?.Dispose();
+            invertedColorIcon?.Dispose();
+            invertedGrayIcon?.Dispose();
+            invertedColorPowerIcon?.Dispose();
+            invertedGrayPowerIcon?.Dispose();
         }
     }
 }
