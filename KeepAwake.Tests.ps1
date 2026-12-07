@@ -289,7 +289,7 @@ try {
 }
 Assert ((Invoke-Main 'NormalizeTime' @([datetime]::MinValue)).Year -eq 2000) 'Picker dates must be normalized'
 try {
-    Invoke-Main 'UpdateValues' @([uint16]3, [uint16]1, [uint16]1, [uint16]2, [uint16]0, $schedule, $false, [Enum]::ToObject($inputMethodType, 99))
+    Invoke-Main 'UpdateValues' @([uint16]3, [uint16]1, [uint16]1, [uint16]2, [uint16]0, $schedule, $false, [Enum]::ToObject($inputMethodType, 99), $true)
     throw 'Invalid input method should be rejected'
 } catch {
     Assert ($_.Exception.GetBaseException() -is [ArgumentException]) 'Invalid input method must fail validation before applying or saving'
@@ -371,6 +371,7 @@ try {
     $type.GetField('AppEnabled', $flags).SetValue($powerMain, [uint16]0)
     $refresh.Invoke($powerMain, @())
     Assert ($powerMain.Calls -eq 6 -and $powerMain.LastFlags -eq [uint32]2147483648) 'Disabling app must release enabled power management'
+    $type.GetField('startupShown', $flags).SetValue($powerMain, $true)
     $powerMain.Result = 0
     $type.GetField('AppEnabled', $flags).SetValue($powerMain, [uint16]1)
     $refresh.Invoke($powerMain, @())
@@ -472,9 +473,15 @@ try {
     $schedule.UseScheduleTwo = 0
     $schedule.UseScheduleThree = 0
     $schedule.UseScheduleFour = 0
-    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod))
+    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $false))
     Assert ($type.GetField('inputMethod', $flags).GetValue($powerMain) -eq $noneMethod) 'UpdateValues must accept and retain the None input method'
     Assert (-not $fireTimer.Enabled) 'None must leave the keyboard heartbeat timer stopped'
+    $logEnabled = $assembly.GetType('KSaver.AppLog').GetProperty('Enabled', $flags)
+    Assert ($logEnabled.GetValue($null) -eq $false) 'Applying with logging unchecked must disable the logger'
+    Assert ($type.GetField('loggingEnabled', $flags).GetValue($powerMain) -eq $false) 'Logging preference must be retained'
+    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $true))
+    Assert ($logEnabled.GetValue($null) -eq $true) 'Applying with logging checked must re-enable the logger'
+    Assert ($type.GetField('loggingEnabled', $flags).GetValue($powerMain) -eq $true) 'Re-enabled logging preference must be retained'
     Invoke-Main 'FlashTrayIcon'
     Assert $flashTimer.Enabled 'Flash timer must start'
     Assert ($notifier.Icon -eq $invGray) 'Flash must use cached inverted icon'
@@ -601,14 +608,19 @@ try {
     $settingsGroup = $configType.GetField('groupBox1', $flags).GetValue($config)
     $scheduleGroup = $configType.GetField('groupBox2', $flags).GetValue($config)
     Assert ($settingsGroup.Bottom -lt $scheduleGroup.Top -and $scheduleGroup.Bottom -le $config.ClientSize.Height) 'Expanded settings must not overlap or clip schedule controls'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $true, $legacyMethod)
+    $loggingCheckbox = $configType.GetField('EnableLogging', $flags).GetValue($config)
+    Assert ($null -ne $loggingCheckbox) 'Settings group must offer a logging checkbox'
+    Assert ($loggingCheckbox.Parent.ClientRectangle.Contains($loggingCheckbox.Bounds)) 'Logging checkbox must fit within its settings group'
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $true, $legacyMethod, $false)
     Assert ($inputSelector.SelectedIndex -eq 1) 'Saved legacy method must select keybd_event'
     Assert $powerCheckbox.Checked 'Saved true preference must initialize checkbox checked'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $noneMethod)
+    Assert (-not $loggingCheckbox.Checked) 'Saved false logging preference must initialize checkbox unchecked'
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $noneMethod, $true)
     Assert ($inputSelector.SelectedIndex -eq 2) 'Saved None method must select None'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $sendInputMethod)
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $sendInputMethod, $true)
     Assert ($inputSelector.SelectedIndex -eq 0) 'Saved modern method must select SendInput'
     Assert (-not $powerCheckbox.Checked) 'Saved false preference must initialize checkbox unchecked'
+    Assert $loggingCheckbox.Checked 'Saved true logging preference must initialize checkbox checked'
     Set-Field 'AppEnabled' ([uint16]0)
     $enabledEvent = $type.GetField('EnabledStateChanged', $flags).GetValue($main)
     $enabledEvent.DynamicInvoke(@($main, [EventArgs]::Empty))

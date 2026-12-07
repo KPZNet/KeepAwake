@@ -36,6 +36,7 @@
             this.UsePowerManagement = new System.Windows.Forms.CheckBox();
             this.InputMethod = new System.Windows.Forms.ComboBox();
             this.InputMethodLabel = new System.Windows.Forms.Label();
+            this.EnableLogging = new System.Windows.Forms.CheckBox();
             this.label3 = new System.Windows.Forms.Label();
             this.label1 = new System.Windows.Forms.Label();
             this.HoursToClose = new System.Windows.Forms.NumericUpDown();
@@ -117,6 +118,13 @@
             this.InputMethod.Name = "InputMethod";
             this.InputMethod.Size = new System.Drawing.Size(225, 28);
             this.InputMethod.TabIndex = 14;
+            this.EnableLogging.AutoSize = true;
+            this.EnableLogging.Location = new System.Drawing.Point(17, 254);
+            this.EnableLogging.Name = "EnableLogging";
+            this.EnableLogging.TabIndex = 15;
+            this.EnableLogging.Text = "Enable logging";
+            this.EnableLogging.UseVisualStyleBackColor = true;
+            this.groupBox1.Controls.Add(this.EnableLogging);
             this.groupBox1.Controls.Add(this.InputMethodLabel);
             this.groupBox1.Controls.Add(this.InputMethod);
             this.groupBox1.Controls.Add(this.UsePowerManagement);
@@ -131,7 +139,7 @@
             this.groupBox1.Margin = new System.Windows.Forms.Padding(4, 5, 4, 5);
             this.groupBox1.Name = "groupBox1";
             this.groupBox1.Padding = new System.Windows.Forms.Padding(4, 5, 4, 5);
-            this.groupBox1.Size = new System.Drawing.Size(451, 259);
+            this.groupBox1.Size = new System.Drawing.Size(451, 293);
             this.groupBox1.TabIndex = 6;
             this.groupBox1.TabStop = false;
             this.groupBox1.Text = "KeepAwake Settings";
@@ -242,7 +250,7 @@
             this.groupBox2.Controls.Add(this.DayActiveThursday);
             this.groupBox2.Controls.Add(this.DayActiveFriday);
             this.groupBox2.Controls.Add(this.DayActiveSaturday);
-            this.groupBox2.Location = new System.Drawing.Point(18, 286);
+            this.groupBox2.Location = new System.Drawing.Point(18, 320);
             this.groupBox2.Margin = new System.Windows.Forms.Padding(4, 5, 4, 5);
             this.groupBox2.Name = "groupBox2";
             this.groupBox2.Padding = new System.Windows.Forms.Padding(4, 5, 4, 5);
@@ -518,7 +526,7 @@
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.BackColor = System.Drawing.Color.White;
             this.CancelButton = this.CancelConfig;
-            this.ClientSize = new System.Drawing.Size(634, 636);
+            this.ClientSize = new System.Drawing.Size(634, 670);
             this.ControlBox = false;
             this.Controls.Add(this.groupBox2);
             this.Controls.Add(this.ApplyConfig);
@@ -576,6 +584,7 @@
         private System.Windows.Forms.CheckBox UsePowerManagement;
         private System.Windows.Forms.ComboBox InputMethod;
         private System.Windows.Forms.Label InputMethodLabel;
+        private System.Windows.Forms.CheckBox EnableLogging;
         private System.Windows.Forms.PictureBox pictureBox1;
         private System.Windows.Forms.Label labelActiveDays;
         private System.Windows.Forms.CheckBox DayActiveSunday;

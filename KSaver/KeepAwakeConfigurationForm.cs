@@ -22,6 +22,7 @@ namespace KSaver
 
         ushort cfgUseSchedule = 0;
         bool cfgUsePowerManagement;
+        bool cfgLoggingEnabled = true;
         KeyboardInputMethod cfgInputMethod;
         stSchedule cfgSchedule;
 
@@ -44,6 +45,7 @@ namespace KSaver
             help.SetToolTip(UsePowerManagement, "Keep the system and display awake while active. Follows the schedule and automatic pause, independently of the keyboard input selection. If unchecked and keyboard input is None, no keep-awake action is performed. Changes take effect with Apply or OK.");
             help.SetToolTip(UseSchedule, "Windows include the start and exclude the end. Overnight windows belong to their starting day.");
             help.SetToolTip(PauseAfter, "Applying unchanged pause settings preserves the current deadline. Changing the duration restarts it.");
+            help.SetToolTip(EnableLogging, "Write application events to KeepAwake.log in the application folder. Changes take effect with Apply or OK.");
             Disposed += (sender, e) =>
             {
                 if (cfgParent != null)
@@ -81,6 +83,7 @@ namespace KSaver
 
             InputMethod.SelectedIndex = (int)cfgInputMethod;
             UsePowerManagement.Checked = cfgUsePowerManagement;
+            EnableLogging.Checked = cfgLoggingEnabled;
             UseSchedule.Checked = cfgUseSchedule == 1 ? true : false;
             ScheduleOneOn.Checked = cfgSchedule.UseScheduleOne == 1 ? true : false;
             ScheduleTwoOn.Checked = cfgSchedule.UseScheduleTwo == 1 ? true : false; 
@@ -108,7 +111,7 @@ namespace KSaver
         /// <summary>
         /// SetValues
         /// </summary>
-        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod)
+        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingEnabled)
         {
             cfgFireRate = fireRate;
             cfgPauseAfterOn = pauseAfterOn;
@@ -118,6 +121,7 @@ namespace KSaver
             cfgSchedule = schedule;
             cfgUsePowerManagement = powerManagementEnabled;
             cfgInputMethod = keyboardMethod;
+            cfgLoggingEnabled = loggingEnabled;
             if (cfgParent != null)
                 cfgParent.EnabledStateChanged -= ParentEnabledStateChanged;
             cfgParent = rParent;
@@ -139,6 +143,7 @@ namespace KSaver
 
             cfgUseSchedule = UseSchedule.Checked == true ? (ushort)1 : (ushort)0;
             cfgUsePowerManagement = UsePowerManagement.Checked;
+            cfgLoggingEnabled = EnableLogging.Checked;
             cfgInputMethod = (KeyboardInputMethod)InputMethod.SelectedIndex;
 
             cfgSchedule.UseScheduleOne = ScheduleOneOn.Checked == true ? (ushort)1 : (ushort)0;
@@ -165,7 +170,7 @@ namespace KSaver
 
             try
             {
-                cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule, cfgUsePowerManagement, cfgInputMethod);
+                cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule, cfgUsePowerManagement, cfgInputMethod, cfgLoggingEnabled);
                 return true;
             }
             catch (ArgumentException ex)
@@ -180,6 +185,7 @@ namespace KSaver
         /// </summary>
         private void OKConfig_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Configuration: OK clicked");
             if (Apply())
                 this.Close();
         }
@@ -189,6 +195,7 @@ namespace KSaver
         /// </summary>
         private void ApplyConfig_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Configuration: Apply clicked");
             Apply();
         }
 
@@ -197,6 +204,7 @@ namespace KSaver
         /// </summary>
         private void PauseAfter_CheckedChanged(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Configuration: PauseAfter toggled to {0}", PauseAfter.Checked);
             if (PauseAfter.Checked == true)
             {
                 HoursToClose.Enabled = true;
@@ -209,6 +217,7 @@ namespace KSaver
 
         private void ParentEnabledStateChanged(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Configuration: parent enabled state changed to {0}", cfgParent.IsEnabled);
             cfgAppEnabled = cfgParent.IsEnabled ? (ushort)1 : (ushort)0;
             AppIsEnabled.Checked = cfgParent.IsEnabled;
         }
@@ -218,6 +227,7 @@ namespace KSaver
         /// </summary>
         private void CancelConfig_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Configuration: Cancel clicked");
             this.Close();
         }
 

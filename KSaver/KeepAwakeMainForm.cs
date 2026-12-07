@@ -171,6 +171,7 @@ namespace KSaver
         private int powerRetryAttempt;
         private bool wasActive;
         private bool usePowerManagement;
+        private bool loggingEnabled = true;
         private KeyboardInputMethod inputMethod;
         private bool powerRequestActive;
         private DateTime? pauseDeadlineUtc;
@@ -210,6 +211,7 @@ namespace KSaver
             Disposed += MainForm_Disposed;
 
             ReadRegistry(ref AppFireRate, ref AppEnabled, ref AppPauseAfterOn, ref AppPauseAfter, ref AppUseSchedule, ref AppSchedule);
+            AppLog.Enabled = loggingEnabled;
 
             AppSplashTimer.Interval = 3000;
             AppSplashTimer.Enabled = true;
@@ -220,6 +222,7 @@ namespace KSaver
             IconRefreshTimer.Tick += IconRefreshTimer_Tick;
 
             Initialize();
+            AppLog.Log("App", "KeepAwakeMainForm initialized (Enabled={0}, FireRate={1}m)", AppEnabled, AppFireRate);
         }
 
         /// <summary>
@@ -242,8 +245,10 @@ namespace KSaver
         /// <summary>
         /// UpdateValues
         /// </summary>       
-        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod)
+        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingOn)
         {
+            AppLog.Log("UI", "UpdateValues: fireRate={0}m enabled={1} pauseAfterOn={2} pauseAfter={3}h useSchedule={4} powerMgmt={5} input={6} logging={7}",
+                fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, powerManagementEnabled, keyboardMethod, loggingOn);
             if (keyboardMethod != KeyboardInputMethod.SendInput && keyboardMethod != KeyboardInputMethod.KeybdEvent && keyboardMethod != KeyboardInputMethod.None)
                 throw new ArgumentException("Choose SendInput, keybd_event, or None for keyboard input.");
             ValidateSettings(fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, schedule);
@@ -266,6 +271,8 @@ namespace KSaver
             AppSchedule = schedule;
             usePowerManagement = powerManagementEnabled;
             inputMethod = keyboardMethod;
+            loggingEnabled = loggingOn;
+            AppLog.Enabled = loggingOn;
 
             Initialize();
             SaveSettings();
@@ -288,6 +295,7 @@ namespace KSaver
                 KSaverKey.SetValue("UseSchedule", useSchedule, RegistryValueKind.DWord);
                 KSaverKey.SetValue("UsePowerManagement", usePowerManagement ? 1 : 0, RegistryValueKind.DWord);
                 KSaverKey.SetValue("KeyboardInputMethod", (int)inputMethod, RegistryValueKind.DWord);
+                KSaverKey.SetValue("LoggingEnabled", loggingEnabled ? 1 : 0, RegistryValueKind.DWord);
 
                 KSaverKey.SetValue("UseScheduleOne", schedules.UseScheduleOne, RegistryValueKind.DWord);
                 KSaverKey.SetValue("UseScheduleTwo", schedules.UseScheduleTwo, RegistryValueKind.DWord);
@@ -336,6 +344,7 @@ namespace KSaver
  
             useSchedule = defaultUseSchedule;
             usePowerManagement = false;
+            loggingEnabled = true;
             inputMethod = KeyboardInputMethod.SendInput;
             schedule.ScheduleOneFrom = defaultFrom;
             schedule.ScheduleOneTo = defaultTo;
@@ -366,6 +375,7 @@ namespace KSaver
                     appEnabled = ReadNumber(key, "AppEnabled", defaultAppEnabled, 0, 1);
                     useSchedule = ReadNumber(key, "UseSchedule", defaultUseSchedule, 0, 1);
                     usePowerManagement = ReadNumber(key, "UsePowerManagement", 0, 0, 1) == 1;
+                    loggingEnabled = ReadNumber(key, "LoggingEnabled", 1, 0, 1) == 1;
                     inputMethod = (KeyboardInputMethod)ReadNumber(key, "KeyboardInputMethod", 0, 0, 2);
                     schedule.UseScheduleOne = ReadNumber(key, "UseScheduleOne", 0, 0, 1);
                     schedule.UseScheduleTwo = ReadNumber(key, "UseScheduleTwo", 0, 0, 1);
@@ -462,11 +472,23 @@ namespace KSaver
                 throw new ArgumentException("Enabled schedule windows must have different start and end times. Overnight windows belong to their starting day.");
         }
 
+        private string shownWarning;
+        private bool startupShown;
+        private KeepAwakeConfigurationForm configurationForm;
+
+        private void ShowSettingsWarning()
+        {
+            if (settingsWarning == null || settingsWarning == shownWarning)
+                return;
+            shownWarning = settingsWarning;
+            MessageBox.Show(this, settingsWarning, "KeepAwake settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (settingsWarning != null)
-                MessageBox.Show(this, settingsWarning, "KeepAwake settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            startupShown = true;
+            ShowSettingsWarning();
         }
 
         private DateTime? GetNextScheduleBoundaryUtc(DateTime nowUtc, TimeZoneInfo zone)
@@ -678,6 +700,7 @@ namespace KSaver
                 {
                     SendLegacyKeyboardEvent(vkey, scancode, 0);
                     SendLegacyKeyboardEvent(vkey, scancode, KEYEVENTF_KEYUP);
+                    AppLog.Log("Input", "Sent F24 keystroke via keybd_event");
                     FlashTrayIcon();
                     return;
                 }
@@ -687,11 +710,14 @@ namespace KSaver
                 {
                     int error = Marshal.GetLastWin32Error();
                     uint released = inserted == 1 ? SendKeyboardInputs(new[] { inputs[1] }) : 0;
+                    AppLog.Log("Input", "SendInput inserted {0} of {1} F24 events (Win32 error {2}); recovery key-up inserted {3} events.",
+                        inserted, inputs.Length, error, released);
                     System.Diagnostics.Trace.TraceWarning(
                         "SendInput inserted {0} of {1} F24 events (Win32 error {2}); recovery key-up inserted {3} events.",
                         inserted, inputs.Length, error, released);
                     return;
                 }
+                AppLog.Log("Input", "Sent F24 keystroke via SendInput");
                 FlashTrayIcon();
             }
         }
@@ -723,6 +749,7 @@ namespace KSaver
         /// </summary>
         private void KeyStrokeTimer_Tick(object sender, EventArgs e)
         {
+            AppLog.Log("Timer", "KeyStrokeTimer tick");
             bool previouslyActive = wasActive;
             RefreshActivity();
             if (previouslyActive && wasActive)
@@ -734,6 +761,7 @@ namespace KSaver
         /// </summary>
         private void IconRefreshTimer_Tick(object sender, EventArgs e)
         {
+            AppLog.Log("Timer", "IconRefreshTimer tick (schedule/pause boundary reached)");
             IconRefreshTimer.Stop();
             RefreshActivity();
         }
@@ -754,6 +782,7 @@ namespace KSaver
             if (active != wasActive)
             {
                 wasActive = active;
+                AppLog.Log("App", "Keep-awake activity changed: {0}", active ? "active" : "inactive");
                 if (active)
                     Fire(VK_F24, 0);
             }
@@ -788,11 +817,14 @@ namespace KSaver
             }
             if (SetPowerExecutionState(requested ? Continuous | SystemRequired | DisplayRequired : Continuous) == 0)
             {
+                AppLog.Log("Power", "SetThreadExecutionState failed (requested={0}), retry attempt {1}", requested, powerRetryAttempt + 1);
                 settingsWarning = "Windows rejected the power request. Sleep prevention may be unavailable.";
                 KTrayNotifier.Text = "KeepAwake: power request failed";
                 powerRetryUtc = nowUtc.AddSeconds(Math.Min(60, 5 << powerRetryAttempt));
                 powerRetryAttempt = Math.Min(4, powerRetryAttempt + 1);
                 ArmTimer(PauseAfterTimer, powerRetryUtc, UtcNow);
+                if (startupShown && powerRetryAttempt == 1)
+                    KTrayNotifier.ShowBalloonTip(10000, "KeepAwake", settingsWarning, ToolTipIcon.Warning);
                 return;
             }
             powerRequestActive = requested;
@@ -921,12 +953,14 @@ namespace KSaver
         /// </summary>
         private void PauseAfterTimer_Tick(object sender, EventArgs e)
         {
+            AppLog.Log("Timer", "PauseAfterTimer tick (power-request retry)");
             PauseAfterTimer.Stop();
             RefreshActivity();
         }
 
         private void SetEnabled(bool enabled)
         {
+            AppLog.Log("UI", "Enabled state set to {0}", enabled);
             AppEnabled = enabled ? (ushort)1 : (ushort)0;
             pauseDeadlineUtc = null;
             Initialize();
@@ -939,6 +973,7 @@ namespace KSaver
         /// </summary>
         private void AppSplashTimer_Tick(object sender, EventArgs e)
         {
+            AppLog.Log("Timer", "AppSplashTimer tick (splash hidden)");
             this.Visible = false;
             AppSplashTimer.Enabled = false;
         }
@@ -948,6 +983,7 @@ namespace KSaver
         /// </summary>
         private void ntExit_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Tray menu: Exit clicked");
             this.Close();
         }
 
@@ -956,10 +992,29 @@ namespace KSaver
         /// </summary>
         private void ntConfigure_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Tray menu: Configure clicked");
+            ShowConfiguration();
+        }
+
+        private void ShowConfiguration()
+        {
+            if (configurationForm != null)
+            {
+                configurationForm.Activate();
+                return;
+            }
             using (KeepAwakeConfigurationForm Frm = new KeepAwakeConfigurationForm())
             {
-                Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule, usePowerManagement, inputMethod);
-                Frm.ShowDialog(this);
+                Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule, usePowerManagement, inputMethod, loggingEnabled);
+                configurationForm = Frm;
+                try
+                {
+                    Frm.ShowDialog(this);
+                }
+                finally
+                {
+                    configurationForm = null;
+                }
             }
         }
 
@@ -968,23 +1023,30 @@ namespace KSaver
         /// </summary>
         private void ntAbout_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Tray menu: About clicked");
             using (KeepAwakeAbout Frm = new KeepAwakeAbout())
                 Frm.ShowDialog(this);
         }
 
         private void ntStop_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Tray menu: Stop clicked");
             SetEnabled(false);
         }
 
         private void ntStart_Click(object sender, EventArgs e)
         {
+            AppLog.Log("UI", "Tray menu: Start clicked");
             SetEnabled(true);
         }
 
         private void KTrayNotifier_MouseDoubleClick(object sender, MouseEventArgs e)
         {
+            if (e.Button != MouseButtons.Left)
+                return;
+            AppLog.Log("UI", "Tray icon double-clicked (button={0}); opening configuration", e.Button);
             FlashTrayIcon();
+            ShowConfiguration();
         }
 
         private void FlashTrayIcon()
@@ -992,6 +1054,7 @@ namespace KSaver
             NotifyIcon trayIcon = KTrayNotifier; // Assuming KTrayNotifier is a NotifyIcon
             if (shuttingDown || trayIcon == null || flashTimer.Enabled)
                 return;
+            AppLog.Log("UI", "Tray icon flash started");
             flashStep = 0;
             flashTimer.Start();
             UpdateTrayIcon();
@@ -1070,17 +1133,20 @@ namespace KSaver
 
         private void SystemTimeChanged(object sender, EventArgs e)
         {
+            AppLog.Log("System", "System time changed");
             QueueSystemRefresh(false);
         }
 
         private void SystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
+            AppLog.Log("System", "Power mode changed: {0}", e.Mode);
             if (e.Mode == PowerModes.Resume)
                 QueueSystemRefresh(true);
         }
 
         private void SystemUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
+            AppLog.Log("System", "User preference changed: {0}", e.Category);
             if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Locale)
                 QueueSystemRefresh(false);
         }
@@ -1111,6 +1177,7 @@ namespace KSaver
 
         private void MainForm_Disposed(object sender, EventArgs e)
         {
+            AppLog.Log("App", "Main form disposed, shutting down");
             shuttingDown = true;
             UnsubscribeSystemEvents();
             if (powerRequestActive)
