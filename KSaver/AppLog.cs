@@ -5,6 +5,19 @@ using Microsoft.Win32;
 
 namespace KSaver
 {
+    [Flags]
+    public enum LogCategories
+    {
+        None = 0,
+        App = 1,
+        UI = 2,
+        Timer = 4,
+        Input = 8,
+        Power = 16,
+        System = 32,
+        All = App | UI | Timer | Input | Power | System
+    }
+
     /// <summary>
     /// Simple bounded file logger for UI, timer, and system events.
     /// Keeps at most 15000 entries; when the limit is exceeded the oldest
@@ -20,6 +33,7 @@ namespace KSaver
             AppDomain.CurrentDomain.BaseDirectory, "KeepAwake.log");
         private static int? entryCount;
         private static bool? enabled;
+        private static LogCategories? enabledCategories;
 
         /// <summary>
         /// Whether logging is active. Initialized from the registry on first
@@ -35,6 +49,21 @@ namespace KSaver
                 return enabled.Value;
             }
             set { enabled = value; }
+        }
+
+        /// <summary>
+        /// Categories written to the log. Initialized from the registry on
+        /// first use and updated when the user applies new configuration.
+        /// </summary>
+        public static LogCategories EnabledCategories
+        {
+            get
+            {
+                if (!enabledCategories.HasValue)
+                    enabledCategories = ReadEnabledCategoriesSetting();
+                return enabledCategories.Value;
+            }
+            set { enabledCategories = SanitizeCategories(value); }
         }
 
         private static bool ReadEnabledSetting()
@@ -55,12 +84,55 @@ namespace KSaver
             return true;
         }
 
+        private static LogCategories ReadEnabledCategoriesSetting()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey("KeepAwake"))
+                {
+                    object value = key == null ? null : key.GetValue("LoggingCategories");
+                    if (value is int && (int)value >= 0 && (int)value <= (int)LogCategories.All)
+                        return (LogCategories)(int)value;
+                }
+            }
+            catch
+            {
+                // Default to all categories if the setting cannot be read.
+            }
+            return LogCategories.All;
+        }
+
+        private static LogCategories SanitizeCategories(LogCategories categories)
+        {
+            return categories & LogCategories.All;
+        }
+
+        private static LogCategories CategoryFromName(string category)
+        {
+            switch (category)
+            {
+                case "App": return LogCategories.App;
+                case "UI": return LogCategories.UI;
+                case "Timer": return LogCategories.Timer;
+                case "Input": return LogCategories.Input;
+                case "Power": return LogCategories.Power;
+                case "System": return LogCategories.System;
+                default: return LogCategories.None;
+            }
+        }
+
+        private static bool IsCategoryEnabled(string category)
+        {
+            LogCategories flag = CategoryFromName(category);
+            return flag == LogCategories.None || (EnabledCategories & flag) != 0;
+        }
+
         /// <summary>
         /// Appends one timestamped entry to the log file.
         /// </summary>
         public static void Log(string category, string message)
         {
-            if (!Enabled)
+            if (!Enabled || !IsCategoryEnabled(category))
                 return;
             try
             {
@@ -85,7 +157,7 @@ namespace KSaver
         /// </summary>
         public static void Log(string category, string format, params object[] args)
         {
-            if (!Enabled)
+            if (!Enabled || !IsCategoryEnabled(category))
                 return;
             string message;
             try

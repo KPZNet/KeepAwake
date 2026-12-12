@@ -37,6 +37,7 @@
             this.InputMethod = new System.Windows.Forms.ComboBox();
             this.InputMethodLabel = new System.Windows.Forms.Label();
             this.EnableLogging = new System.Windows.Forms.CheckBox();
+            this.ConfigureLogging = new System.Windows.Forms.Button();
             this.label3 = new System.Windows.Forms.Label();
             this.label1 = new System.Windows.Forms.Label();
             this.HoursToClose = new System.Windows.Forms.NumericUpDown();
@@ -124,6 +125,14 @@
             this.EnableLogging.TabIndex = 15;
             this.EnableLogging.Text = "Enable logging";
             this.EnableLogging.UseVisualStyleBackColor = true;
+            this.ConfigureLogging.Location = new System.Drawing.Point(200, 250);
+            this.ConfigureLogging.Name = "ConfigureLogging";
+            this.ConfigureLogging.Size = new System.Drawing.Size(120, 28);
+            this.ConfigureLogging.TabIndex = 16;
+            this.ConfigureLogging.Text = "Categories...";
+            this.ConfigureLogging.UseVisualStyleBackColor = true;
+            this.ConfigureLogging.Click += new System.EventHandler(this.ConfigureLogging_Click);
+            this.groupBox1.Controls.Add(this.ConfigureLogging);
             this.groupBox1.Controls.Add(this.EnableLogging);
             this.groupBox1.Controls.Add(this.InputMethodLabel);
             this.groupBox1.Controls.Add(this.InputMethod);
@@ -585,6 +594,7 @@
         private System.Windows.Forms.ComboBox InputMethod;
         private System.Windows.Forms.Label InputMethodLabel;
         private System.Windows.Forms.CheckBox EnableLogging;
+        private System.Windows.Forms.Button ConfigureLogging;
         private System.Windows.Forms.PictureBox pictureBox1;
         private System.Windows.Forms.Label labelActiveDays;
         private System.Windows.Forms.CheckBox DayActiveSunday;

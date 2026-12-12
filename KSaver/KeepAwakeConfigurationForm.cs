@@ -23,6 +23,7 @@ namespace KSaver
         ushort cfgUseSchedule = 0;
         bool cfgUsePowerManagement;
         bool cfgLoggingEnabled = true;
+        LogCategories cfgLoggingCategories = LogCategories.All;
         KeyboardInputMethod cfgInputMethod;
         stSchedule cfgSchedule;
 
@@ -46,6 +47,7 @@ namespace KSaver
             help.SetToolTip(UseSchedule, "Windows include the start and exclude the end. Overnight windows belong to their starting day.");
             help.SetToolTip(PauseAfter, "Applying unchanged pause settings preserves the current deadline. Changing the duration restarts it.");
             help.SetToolTip(EnableLogging, "Write application events to KeepAwake.log in the application folder. Changes take effect with Apply or OK.");
+            help.SetToolTip(ConfigureLogging, "Choose which categories of application events are written to the log. Category changes take effect with Apply or OK.");
             Disposed += (sender, e) =>
             {
                 if (cfgParent != null)
@@ -111,7 +113,7 @@ namespace KSaver
         /// <summary>
         /// SetValues
         /// </summary>
-        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingEnabled)
+        public void SetValues(KeepAwakeMainForm rParent, ushort fireRate, ushort pauseAfterOn, ushort pauseAfter, ushort appEnabled, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingEnabled, LogCategories categoriesToLog)
         {
             cfgFireRate = fireRate;
             cfgPauseAfterOn = pauseAfterOn;
@@ -122,6 +124,7 @@ namespace KSaver
             cfgUsePowerManagement = powerManagementEnabled;
             cfgInputMethod = keyboardMethod;
             cfgLoggingEnabled = loggingEnabled;
+            cfgLoggingCategories = categoriesToLog & LogCategories.All;
             if (cfgParent != null)
                 cfgParent.EnabledStateChanged -= ParentEnabledStateChanged;
             cfgParent = rParent;
@@ -170,7 +173,7 @@ namespace KSaver
 
             try
             {
-                cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule, cfgUsePowerManagement, cfgInputMethod, cfgLoggingEnabled);
+                cfgParent.UpdateValues(cfgFireRate, cfgAppEnabled, cfgPauseAfterOn, cfgPauseAfter, cfgUseSchedule, cfgSchedule, cfgUsePowerManagement, cfgInputMethod, cfgLoggingEnabled, cfgLoggingCategories);
                 return true;
             }
             catch (ArgumentException ex)
@@ -197,6 +200,20 @@ namespace KSaver
         {
             AppLog.Log("UI", "Configuration: Apply clicked");
             Apply();
+        }
+
+        private void ConfigureLogging_Click(object sender, EventArgs e)
+        {
+            AppLog.Log("UI", "Configuration: logging categories opened");
+            using (KeepAwakeLoggingForm form = new KeepAwakeLoggingForm(EnableLogging.Checked, cfgLoggingCategories))
+            {
+                if (form.ShowDialog(this) != DialogResult.OK)
+                    return;
+                cfgLoggingEnabled = form.LoggingEnabled;
+                cfgLoggingCategories = form.SelectedCategories;
+                EnableLogging.Checked = cfgLoggingEnabled;
+                AppLog.Log("UI", "Configuration: logging categories selected ({0})", cfgLoggingCategories);
+            }
         }
 
         /// <summary>

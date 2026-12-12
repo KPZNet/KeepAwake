@@ -80,6 +80,10 @@ $inputMethodType = $assembly.GetType('KSaver.KeyboardInputMethod')
 $sendInputMethod = [Enum]::ToObject($inputMethodType, 0)
 $legacyMethod = [Enum]::ToObject($inputMethodType, 1)
 $noneMethod = [Enum]::ToObject($inputMethodType, 2)
+$logCategoriesType = $assembly.GetType('KSaver.LogCategories')
+$uiAndPowerLogCategories = [Enum]::ToObject($logCategoriesType, 18)
+$allLogCategories = [Enum]::ToObject($logCategoriesType, 63)
+$invalidLogCategories = [Enum]::ToObject($logCategoriesType, 64)
 $main = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
 [GC]::SuppressFinalize($main)
 $script:checks = 0
@@ -269,6 +273,14 @@ try {
     }
     $key.SetValue('KeyboardInputMethod', '1', [Microsoft.Win32.RegistryValueKind]::String)
     Assert ((Invoke-Main 'ReadNumber' @($key, 'KeyboardInputMethod', [uint16]0, 0, 2)) -eq 0) 'Wrong-kind input method must default to SendInput'
+    Assert ((Invoke-Main 'ReadNumber' @($key, 'LoggingCategories', [uint16]63, 0, 63)) -eq 63) 'Missing logging categories must default to all'
+    foreach ($value in @(0, 18, 63, 64, -1)) {
+        $key.SetValue('LoggingCategories', $value, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $expected = if ($value -ge 0 -and $value -le 63) { $value } else { 63 }
+        Assert ((Invoke-Main 'ReadNumber' @($key, 'LoggingCategories', [uint16]63, 0, 63)) -eq $expected) 'Only supported logging category masks must load'
+    }
+    $key.SetValue('LoggingCategories', '18', [Microsoft.Win32.RegistryValueKind]::String)
+    Assert ((Invoke-Main 'ReadNumber' @($key, 'LoggingCategories', [uint16]63, 0, 63)) -eq 63) 'Wrong-kind logging categories must default to all'
     foreach ($culture in @('en-US', 'en-GB', 'de-DE', 'ja-JP')) {
         [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($culture)
         $key.SetValue('Time', '22:31:42', [Microsoft.Win32.RegistryValueKind]::String)
@@ -289,7 +301,7 @@ try {
 }
 Assert ((Invoke-Main 'NormalizeTime' @([datetime]::MinValue)).Year -eq 2000) 'Picker dates must be normalized'
 try {
-    Invoke-Main 'UpdateValues' @([uint16]3, [uint16]1, [uint16]1, [uint16]2, [uint16]0, $schedule, $false, [Enum]::ToObject($inputMethodType, 99), $true)
+    Invoke-Main 'UpdateValues' @([uint16]3, [uint16]1, [uint16]1, [uint16]2, [uint16]0, $schedule, $false, [Enum]::ToObject($inputMethodType, 99), $true, $allLogCategories)
     throw 'Invalid input method should be rejected'
 } catch {
     Assert ($_.Exception.GetBaseException() -is [ArgumentException]) 'Invalid input method must fail validation before applying or saving'
@@ -473,13 +485,27 @@ try {
     $schedule.UseScheduleTwo = 0
     $schedule.UseScheduleThree = 0
     $schedule.UseScheduleFour = 0
-    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $false))
+    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $false, $uiAndPowerLogCategories))
     Assert ($type.GetField('inputMethod', $flags).GetValue($powerMain) -eq $noneMethod) 'UpdateValues must accept and retain the None input method'
     Assert (-not $fireTimer.Enabled) 'None must leave the keyboard heartbeat timer stopped'
-    $logEnabled = $assembly.GetType('KSaver.AppLog').GetProperty('Enabled', $flags)
+    $logType = $assembly.GetType('KSaver.AppLog')
+    $logEnabled = $logType.GetProperty('Enabled', $flags)
+    $logCategoriesEnabled = $logType.GetProperty('EnabledCategories', $flags)
     Assert ($logEnabled.GetValue($null) -eq $false) 'Applying with logging unchecked must disable the logger'
     Assert ($type.GetField('loggingEnabled', $flags).GetValue($powerMain) -eq $false) 'Logging preference must be retained'
-    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $true))
+    Assert ($logCategoriesEnabled.GetValue($null) -eq $uiAndPowerLogCategories) 'Applying must update enabled logging categories'
+    Assert ($type.GetField('loggingCategories', $flags).GetValue($powerMain) -eq $uiAndPowerLogCategories) 'Logging categories must be retained'
+    $categoryEnabled = $logType.GetMethod('IsCategoryEnabled', $flags)
+    Assert ($categoryEnabled.Invoke($null, @('UI')) -and $categoryEnabled.Invoke($null, @('Power'))) 'Selected categories must remain enabled'
+    Assert (-not $categoryEnabled.Invoke($null, @('App')) -and -not $categoryEnabled.Invoke($null, @('Timer'))) 'Unselected categories must be filtered'
+    try {
+        $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $true, $invalidLogCategories))
+        throw 'Invalid logging categories should be rejected'
+    } catch {
+        Assert ($_.Exception.GetBaseException() -is [ArgumentException]) 'Invalid logging categories must fail validation before applying or saving'
+    }
+    Assert ($type.GetField('loggingCategories', $flags).GetValue($powerMain) -eq $uiAndPowerLogCategories) 'Invalid categories must not change current categories'
+    $type.GetMethod('UpdateValues', $flags).Invoke($powerMain, @([uint16]3, [uint16]1, [uint16]0, [uint16]2, [uint16]0, $schedule, $false, $noneMethod, $true, $allLogCategories))
     Assert ($logEnabled.GetValue($null) -eq $true) 'Applying with logging checked must re-enable the logger'
     Assert ($type.GetField('loggingEnabled', $flags).GetValue($powerMain) -eq $true) 'Re-enabled logging preference must be retained'
     Invoke-Main 'FlashTrayIcon'
@@ -611,16 +637,39 @@ try {
     $loggingCheckbox = $configType.GetField('EnableLogging', $flags).GetValue($config)
     Assert ($null -ne $loggingCheckbox) 'Settings group must offer a logging checkbox'
     Assert ($loggingCheckbox.Parent.ClientRectangle.Contains($loggingCheckbox.Bounds)) 'Logging checkbox must fit within its settings group'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $true, $legacyMethod, $false)
+    $loggingButton = $configType.GetField('ConfigureLogging', $flags).GetValue($config)
+    Assert ($null -ne $loggingButton) 'Settings group must offer logging category configuration'
+    Assert ($loggingButton.Parent.ClientRectangle.Contains($loggingButton.Bounds)) 'Logging category button must fit within its settings group'
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $true, $legacyMethod, $false, $uiAndPowerLogCategories)
     Assert ($inputSelector.SelectedIndex -eq 1) 'Saved legacy method must select keybd_event'
     Assert $powerCheckbox.Checked 'Saved true preference must initialize checkbox checked'
     Assert (-not $loggingCheckbox.Checked) 'Saved false logging preference must initialize checkbox unchecked'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $noneMethod, $true)
+    Assert ($configType.GetField('cfgLoggingCategories', $flags).GetValue($config) -eq $uiAndPowerLogCategories) 'Saved logging categories must initialize configuration state'
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $noneMethod, $true, $allLogCategories)
     Assert ($inputSelector.SelectedIndex -eq 2) 'Saved None method must select None'
-    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $sendInputMethod, $true)
+    $config.SetValues($main, [uint16]3, [uint16]1, [uint16]2, [uint16]1, [uint16]1, $schedule, $false, $sendInputMethod, $true, $allLogCategories)
     Assert ($inputSelector.SelectedIndex -eq 0) 'Saved modern method must select SendInput'
     Assert (-not $powerCheckbox.Checked) 'Saved false preference must initialize checkbox unchecked'
     Assert $loggingCheckbox.Checked 'Saved true logging preference must initialize checkbox checked'
+    $loggingPopupType = $assembly.GetType('KSaver.KeepAwakeLoggingForm')
+    $loggingPopup = [Activator]::CreateInstance($loggingPopupType, @($true, $uiAndPowerLogCategories))
+    try {
+        $popupType = $loggingPopup.GetType()
+        $popupEnable = $popupType.GetField('EnableLogging', $flags).GetValue($loggingPopup)
+        $categoryList = $popupType.GetField('CategoryList', $flags).GetValue($loggingPopup)
+        Assert $popupEnable.Checked 'Logging popup must initialize the master logging checkbox'
+        Assert ($categoryList.Items.Count -eq 6) 'Logging popup must expose all six logging categories'
+        Assert (-not $categoryList.GetItemChecked(0) -and $categoryList.GetItemChecked(1) -and -not $categoryList.GetItemChecked(2) -and -not $categoryList.GetItemChecked(3) -and $categoryList.GetItemChecked(4) -and -not $categoryList.GetItemChecked(5)) 'Logging popup must check only the saved categories'
+        $popupType.GetMethod('SetAllCategories', $flags).Invoke($loggingPopup, @($false))
+        Assert ($categoryList.CheckedItems.Count -eq 0) 'Select none must clear every logging category'
+        $popupType.GetMethod('SetAllCategories', $flags).Invoke($loggingPopup, @($true))
+        Assert ($categoryList.CheckedItems.Count -eq 6) 'Select all must check every logging category'
+        $popupType.GetMethod('OKLogging_Click', $flags).Invoke($loggingPopup, @($null, [EventArgs]::Empty))
+        Assert ($loggingPopup.SelectedCategories -eq $allLogCategories) 'Logging popup must return the selected category mask'
+        Assert $loggingPopup.LoggingEnabled 'Logging popup must return the master logging state'
+    } finally {
+        $loggingPopup.Dispose()
+    }
     Set-Field 'AppEnabled' ([uint16]0)
     $enabledEvent = $type.GetField('EnabledStateChanged', $flags).GetValue($main)
     $enabledEvent.DynamicInvoke(@($main, [EventArgs]::Empty))

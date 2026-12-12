@@ -172,6 +172,7 @@ namespace KSaver
         private bool wasActive;
         private bool usePowerManagement;
         private bool loggingEnabled = true;
+        private LogCategories loggingCategories = LogCategories.All;
         private KeyboardInputMethod inputMethod;
         private bool powerRequestActive;
         private DateTime? pauseDeadlineUtc;
@@ -212,6 +213,7 @@ namespace KSaver
 
             ReadRegistry(ref AppFireRate, ref AppEnabled, ref AppPauseAfterOn, ref AppPauseAfter, ref AppUseSchedule, ref AppSchedule);
             AppLog.Enabled = loggingEnabled;
+            AppLog.EnabledCategories = loggingCategories;
 
             AppSplashTimer.Interval = 3000;
             AppSplashTimer.Enabled = true;
@@ -245,12 +247,14 @@ namespace KSaver
         /// <summary>
         /// UpdateValues
         /// </summary>       
-        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingOn)
+        public void UpdateValues(ushort fireRate, ushort keepAwakeEnabled, ushort pauseAfterOn, ushort pauseAfter, ushort useSchedule, stSchedule schedule, bool powerManagementEnabled, KeyboardInputMethod keyboardMethod, bool loggingOn, LogCategories categoriesToLog)
         {
-            AppLog.Log("UI", "UpdateValues: fireRate={0}m enabled={1} pauseAfterOn={2} pauseAfter={3}h useSchedule={4} powerMgmt={5} input={6} logging={7}",
-                fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, powerManagementEnabled, keyboardMethod, loggingOn);
+            AppLog.Log("UI", "UpdateValues: fireRate={0}m enabled={1} pauseAfterOn={2} pauseAfter={3}h useSchedule={4} powerMgmt={5} input={6} logging={7} categories={8}",
+                fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, powerManagementEnabled, keyboardMethod, loggingOn, categoriesToLog);
             if (keyboardMethod != KeyboardInputMethod.SendInput && keyboardMethod != KeyboardInputMethod.KeybdEvent && keyboardMethod != KeyboardInputMethod.None)
                 throw new ArgumentException("Choose SendInput, keybd_event, or None for keyboard input.");
+            if (((int)categoriesToLog & ~(int)LogCategories.All) != 0)
+                throw new ArgumentException("Choose only supported logging categories.");
             ValidateSettings(fireRate, keepAwakeEnabled, pauseAfterOn, pauseAfter, useSchedule, schedule);
             schedule.ScheduleOneFrom = NormalizeTime(schedule.ScheduleOneFrom);
             schedule.ScheduleOneTo = NormalizeTime(schedule.ScheduleOneTo);
@@ -272,7 +276,9 @@ namespace KSaver
             usePowerManagement = powerManagementEnabled;
             inputMethod = keyboardMethod;
             loggingEnabled = loggingOn;
+            loggingCategories = categoriesToLog;
             AppLog.Enabled = loggingOn;
+            AppLog.EnabledCategories = categoriesToLog;
 
             Initialize();
             SaveSettings();
@@ -296,6 +302,7 @@ namespace KSaver
                 KSaverKey.SetValue("UsePowerManagement", usePowerManagement ? 1 : 0, RegistryValueKind.DWord);
                 KSaverKey.SetValue("KeyboardInputMethod", (int)inputMethod, RegistryValueKind.DWord);
                 KSaverKey.SetValue("LoggingEnabled", loggingEnabled ? 1 : 0, RegistryValueKind.DWord);
+                KSaverKey.SetValue("LoggingCategories", (int)loggingCategories, RegistryValueKind.DWord);
 
                 KSaverKey.SetValue("UseScheduleOne", schedules.UseScheduleOne, RegistryValueKind.DWord);
                 KSaverKey.SetValue("UseScheduleTwo", schedules.UseScheduleTwo, RegistryValueKind.DWord);
@@ -345,6 +352,7 @@ namespace KSaver
             useSchedule = defaultUseSchedule;
             usePowerManagement = false;
             loggingEnabled = true;
+            loggingCategories = LogCategories.All;
             inputMethod = KeyboardInputMethod.SendInput;
             schedule.ScheduleOneFrom = defaultFrom;
             schedule.ScheduleOneTo = defaultTo;
@@ -376,6 +384,7 @@ namespace KSaver
                     useSchedule = ReadNumber(key, "UseSchedule", defaultUseSchedule, 0, 1);
                     usePowerManagement = ReadNumber(key, "UsePowerManagement", 0, 0, 1) == 1;
                     loggingEnabled = ReadNumber(key, "LoggingEnabled", 1, 0, 1) == 1;
+                    loggingCategories = (LogCategories)ReadNumber(key, "LoggingCategories", (ushort)LogCategories.All, 0, (int)LogCategories.All);
                     inputMethod = (KeyboardInputMethod)ReadNumber(key, "KeyboardInputMethod", 0, 0, 2);
                     schedule.UseScheduleOne = ReadNumber(key, "UseScheduleOne", 0, 0, 1);
                     schedule.UseScheduleTwo = ReadNumber(key, "UseScheduleTwo", 0, 0, 1);
@@ -1005,7 +1014,7 @@ namespace KSaver
             }
             using (KeepAwakeConfigurationForm Frm = new KeepAwakeConfigurationForm())
             {
-                Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule, usePowerManagement, inputMethod, loggingEnabled);
+                Frm.SetValues(this, AppFireRate, AppPauseAfterOn, AppPauseAfter, AppEnabled, AppUseSchedule, AppSchedule, usePowerManagement, inputMethod, loggingEnabled, loggingCategories);
                 configurationForm = Frm;
                 try
                 {
