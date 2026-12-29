@@ -109,11 +109,6 @@ namespace KSaver
                 AppLog.DeleteLogFile();
                 LogText.Clear();
                 DeleteLog.Enabled = false;
-                MessageBox.Show(this,
-                    "The log file was deleted.",
-                    "Delete Log",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
