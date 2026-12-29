@@ -1005,6 +1005,16 @@ namespace KSaver
             ShowConfiguration();
         }
 
+        /// <summary>
+        /// ntViewLog_Click
+        /// </summary>
+        private void ntViewLog_Click(object sender, EventArgs e)
+        {
+            AppLog.Log("UI", "Tray menu: View Log clicked");
+            using (KeepAwakeLogFileForm form = new KeepAwakeLogFileForm())
+                form.ShowDialog(this);
+        }
+
         private void ShowConfiguration()
         {
             if (configurationForm != null)

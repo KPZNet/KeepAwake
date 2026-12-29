@@ -173,6 +173,30 @@ namespace KSaver
             Log(category, message);
         }
 
+        /// <summary>
+        /// Reads the complete log file, returning an empty string when it does
+        /// not exist.
+        /// </summary>
+        public static string ReadAllText()
+        {
+            lock (Sync)
+            {
+                return File.Exists(LogPath) ? File.ReadAllText(LogPath) : string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Deletes the log file and resets the cached entry count.
+        /// </summary>
+        public static void DeleteLogFile()
+        {
+            lock (Sync)
+            {
+                File.Delete(LogPath);
+                entryCount = 0;
+            }
+        }
+
         private static int CountLines()
         {
             try

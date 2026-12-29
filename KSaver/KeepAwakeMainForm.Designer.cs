@@ -34,6 +34,7 @@
             this.KTrayNotifier = new System.Windows.Forms.NotifyIcon(this.components);
             this.KTrayNotifierMenu = new System.Windows.Forms.ContextMenuStrip(this.components);
             this.ntConfigure = new System.Windows.Forms.ToolStripMenuItem();
+            this.ntViewLog = new System.Windows.Forms.ToolStripMenuItem();
             this.ntStop = new System.Windows.Forms.ToolStripMenuItem();
             this.ntStart = new System.Windows.Forms.ToolStripMenuItem();
             this.ntAbout = new System.Windows.Forms.ToolStripMenuItem();
@@ -67,13 +68,14 @@
             this.KTrayNotifierMenu.ImageScalingSize = new System.Drawing.Size(24, 24);
             this.KTrayNotifierMenu.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.ntConfigure,
+            this.ntViewLog,
             this.ntStop,
             this.ntStart,
             this.ntAbout,
             this.ntExit});
             this.KTrayNotifierMenu.Name = "KTrayNotifierMenu";
             this.KTrayNotifierMenu.ShowImageMargin = false;
-            this.KTrayNotifierMenu.Size = new System.Drawing.Size(160, 164);
+            this.KTrayNotifierMenu.Size = new System.Drawing.Size(160, 196);
             // 
             // ntConfigure
             // 
@@ -85,6 +87,16 @@
             this.ntConfigure.ToolTipText = "Configure KeepAwake Application Settings";
             this.ntConfigure.Click += new System.EventHandler(this.ntConfigure_Click);
             // 
+            // ntViewLog
+            //
+            this.ntViewLog.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
+            this.ntViewLog.Font = new System.Drawing.Font("Microsoft Sans Serif", 9.75F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
+            this.ntViewLog.Name = "ntViewLog";
+            this.ntViewLog.Size = new System.Drawing.Size(159, 32);
+            this.ntViewLog.Text = "View Log...";
+            this.ntViewLog.ToolTipText = "View the KeepAwake log file";
+            this.ntViewLog.Click += new System.EventHandler(this.ntViewLog_Click);
+            //
             // ntStop
             // 
             this.ntStop.BackColor = System.Drawing.SystemColors.Control;
@@ -214,6 +226,7 @@
         private System.Windows.Forms.ContextMenuStrip KTrayNotifierMenu;
         private System.Windows.Forms.ToolStripMenuItem ntExit;
         private System.Windows.Forms.ToolStripMenuItem ntConfigure;
+        private System.Windows.Forms.ToolStripMenuItem ntViewLog;
         private System.Windows.Forms.Timer PauseAfterTimer;
         private System.Windows.Forms.Label label2;
         private System.Windows.Forms.Label label3;

@@ -52,6 +52,9 @@
     <Compile Update="KeepAwakeLoggingForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Update="KeepAwakeLogFileForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <EmbeddedResource Update="KeepAwakeAbout.resx">
       <DependentUpon>KeepAwakeAbout.cs</DependentUpon>
       <SubType>Designer</SubType>
